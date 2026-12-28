@@ -14,6 +14,10 @@
 - bumped the `hits` channel buffer from `64` to `256`
 - added unit tests for evdev, config, out-of-order kpm, clamp, and render bounds
 - added ci workflow, contributing guide, code of conduct, security policy, ai policy, and issue/pr templates
+- keypress delivery now blocks instead of dropping events when the queue fills up, and dead keyboards report disconnect/read errors instead of vanishing quietly
+- keyboard detection now asks the kernel via `EVIOCGBIT` capability checks instead of trusting device names, explicit `--device` paths included
+- config load/save failures are actually reported now (startup warning plus a status line note) instead of being swallowed, and config writes are atomic with temp cleanup and owner-only permissions
+- cli now rejects stray positional arguments and the nonsensical `--demo --device` combo instead of quietly ignoring them
 
 ## v0.2.0
 

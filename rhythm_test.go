@@ -93,3 +93,19 @@ func TestTinyPaneRender(t *testing.T) {
 		t.Fatal("expected clipped wave output on tiny pane")
 	}
 }
+
+func TestOneColumnRender(t *testing.T) {
+	now := time.Now()
+	r := newRhythm(8)
+	r.tap(now)
+	r.tick(now)
+	rows := drawBars(r.bins, 1, 4)
+	if len(rows) != 4 {
+		t.Fatalf("got %d rows, want 4", len(rows))
+	}
+	for y, row := range rows {
+		if len([]rune(row)) != 1 {
+			t.Fatalf("row %d has width %d, want 1", y, len([]rune(row)))
+		}
+	}
+}

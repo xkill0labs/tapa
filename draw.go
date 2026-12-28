@@ -144,8 +144,13 @@ func parseHex(s string) (uint8, uint8, uint8) {
 // the pane can be any width at all, including silly ones, so don't assume.
 func drawBars(bins []float64, w, h int) []string {
 	levels := len(barGlyphs) - 1
+	bw := barWidth
 	numBars := (w + barSpacing) / barStride
-	if numBars < 1 {
+	if w < barWidth {
+		// keep single-column panes strictly within w so we never wrap
+		bw = w
+		numBars = 1
+	} else if numBars < 1 {
 		numBars = 1
 	}
 
@@ -170,7 +175,7 @@ func drawBars(bins []float64, w, h int) []string {
 			default:
 				g = ' '
 			}
-			for k := 0; k < barWidth; k++ {
+			for k := 0; k < bw; k++ {
 				rows[y].WriteRune(g)
 			}
 		}

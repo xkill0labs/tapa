@@ -1,19 +1,20 @@
 package rhythm
 
 import (
+	"math"
 	"testing"
 	"time"
 )
 
 func TestDecay(t *testing.T) {
 	now := time.Now()
-	r := newRhythm(16)
-	r.tap(now)
+	r := New(16)
+	r.Tap(now)
 	if r.energy <= 0 {
 		t.Fatalf("expected positive energy after tap, got %v", r.energy)
 	}
 	before := r.energy
-	r.tick(now.Add(100 * time.Millisecond))
+	r.Tick(now.Add(100 * time.Millisecond))
 	if r.energy >= before {
 		t.Fatalf("expected energy to decay, got %v >= %v", r.energy, before)
 	}
@@ -21,91 +22,90 @@ func TestDecay(t *testing.T) {
 
 func TestKPMWindow(t *testing.T) {
 	now := time.Now()
-	r := newRhythm(16)
+	r := New(16)
 	for i := 0; i < 6; i++ {
-		r.tap(now.Add(-time.Duration(i) * 500 * time.Millisecond))
+		r.Tap(now.Add(-time.Duration(i) * 500 * time.Millisecond))
 	}
-	got := r.kpm(now)
-	if got != 60 {
+	if got := r.KPM(now); got != 60 {
 		t.Fatalf("got %d kpm, want 60", got)
 	}
-	// and hits older than the window should fall out - that's the whole point of pruning
-	if after := r.kpm(now.Add(kpmWindow + time.Second)); after != 0 {
+	if after := r.KPM(now.Add(Window + time.Second)); after != 0 {
 		t.Fatalf("got %d kpm after window expiry, want 0", after)
 	}
 }
 
-func TestResetPeak(t *testing.T) {
+func TestKPMOutOfOrderTimestamps(t *testing.T) {
 	now := time.Now()
-	r := newRhythm(8)
-	for i := 0; i < 5; i++ {
-		r.tap(now)
+	r := New(8)
+	r.hits = []time.Time{
+		now.Add(-2 * time.Second),
+		now.Add(-Window - time.Millisecond),
+		now.Add(-Window),
+		now.Add(-8 * time.Second),
+		now.Add(-1 * time.Second),
 	}
-	r.tick(now)
-	if r.peak == 0 {
+	if got := r.KPM(now); got != 30 {
+		t.Fatalf("got %d kpm, want 30", got)
+	}
+}
+
+func TestReset(t *testing.T) {
+	now := time.Now()
+	r := New(8)
+	for i := 0; i < 5; i++ {
+		r.Tap(now)
+	}
+	r.Tick(now)
+	if r.Peak() == 0 {
 		t.Fatal("expected non-zero peak")
 	}
-	r.resetPeak()
-	if r.peak != 0 {
-		t.Fatalf("got peak %d after reset, want 0", r.peak)
+	r.Reset()
+	if r.Peak() != 0 || len(r.hits) != 0 {
+		t.Fatalf("got peak=%d hits=%d after reset, want 0/0", r.Peak(), len(r.hits))
 	}
 }
 
 func TestResize(t *testing.T) {
 	now := time.Now()
-	r := newRhythm(10)
-	r.tap(now)
-	r.tick(now)
-	last := r.bins[len(r.bins)-1]
-	r.resize(20)
-	if len(r.bins) != 20 || len(r.targets) != 20 {
-		t.Fatalf("got len %d/%d, want 20/20", len(r.bins), len(r.targets))
+	r := New(10)
+	r.Tap(now)
+	r.Tick(now)
+	last := r.Bins[len(r.Bins)-1]
+	r.Resize(20)
+	if len(r.Bins) != 20 || len(r.targets) != 20 || len(r.prev) != 20 {
+		t.Fatalf("got len %d/%d/%d, want 20/20/20", len(r.Bins), len(r.targets), len(r.prev))
 	}
-	if r.bins[19] != last {
-		t.Fatalf("expected right edge to be preserved, got %v want %v", r.bins[19], last)
+	if r.Bins[19] != last {
+		t.Fatalf("expected right edge to be preserved, got %v want %v", r.Bins[19], last)
 	}
-	r.resize(5)
-	if len(r.bins) != 5 || len(r.targets) != 5 {
-		t.Fatalf("got len %d/%d, want 5/5", len(r.bins), len(r.targets))
+	r.Resize(5)
+	if len(r.Bins) != 5 || len(r.targets) != 5 || len(r.prev) != 5 {
+		t.Fatalf("got len %d/%d/%d, want 5/5/5", len(r.Bins), len(r.targets), len(r.prev))
 	}
 }
 
 func TestIdleSettlesToZero(t *testing.T) {
 	now := time.Now()
-	r := newRhythm(12)
-	r.tap(now)
+	r := New(12)
+	r.Tap(now)
 	for i := 0; i < 200; i++ {
-		r.tick(now.Add(time.Duration(i) * 16 * time.Millisecond))
+		r.Tick(now.Add(time.Duration(i) * 16 * time.Millisecond))
 	}
-	for i, v := range r.bins {
+	for i, v := range r.Bins {
 		if v != 0 {
 			t.Fatalf("expected bin %d to settle to 0 when idle, got %v", i, v)
 		}
 	}
 }
 
-func TestTinyPaneRender(t *testing.T) {
-	now := time.Now()
-	r := newRhythm(8)
-	r.tap(now)
-	out := render(r, now, 12, 2, 0, 6, false)
-	if out == "" {
-		t.Fatal("expected clipped wave output on tiny pane")
+func TestClamp01(t *testing.T) {
+	if got := Clamp01(math.NaN()); got != 0 {
+		t.Fatalf("Clamp01(NaN) = %v, want 0", got)
 	}
-}
-
-func TestOneColumnRender(t *testing.T) {
-	now := time.Now()
-	r := newRhythm(8)
-	r.tap(now)
-	r.tick(now)
-	rows := drawBars(r.bins, 1, 4)
-	if len(rows) != 4 {
-		t.Fatalf("got %d rows, want 4", len(rows))
+	if got := Clamp01(math.Inf(1)); got != 1 {
+		t.Fatalf("Clamp01(+Inf) = %v, want 1", got)
 	}
-	for y, row := range rows {
-		if len([]rune(row)) != 1 {
-			t.Fatalf("row %d has width %d, want 1", y, len([]rune(row)))
-		}
+	if got := Clamp01(-0.5); got != 0 {
+		t.Fatalf("Clamp01(-0.5) = %v, want 0", got)
 	}
 }

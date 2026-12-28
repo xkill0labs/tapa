@@ -1,8 +1,6 @@
 # tapa
 
-![demo gif file](demo.gif)
-
-![brainmade logo](black-logo.svg)
+![tapa demo](assets/demo.gif)
 
 so i made a little typing visualizer for the terminal.
 
@@ -12,28 +10,24 @@ it watches key press timings and turns them into moving bars. nothing particular
 
 ## about privacy...
 
-before anyone gets suspicious: no, tapa doesn't read what you're typing.
+before anyone gets suspicious: tapa reads raw linux input events to notice *when* a key is pressed, and skips the keycode bytes (`buf[18:20]`) completely. which key it was is never read, stored, or sent anywhere.
 
-it only checks when a key is pressed. which key it was is never even looked at. it keeps those timestamps around for about six seconds, uses them for the animation, and works out keys per minute from them.
-
-that's it.
+it keeps those timestamps around for six seconds, uses them for the animation, and works out keys per minute from them.
 
 - no passwords or text recorded
 - no words per minute or typing accuracy
 - no network access
 - everything stays on your machine
 
-your keyboard secrets are safe. :)
-
 ## building it
 
 ```sh
-go build .
+go build -o tapa ./cmd/tapa
 ```
 
-yes, that's the installation process. no complicated rituals required ;p
+pre-built binaries for `linux/amd64` and `linux/arm64` (plus `checksums.txt`) are attached to each github release.
 
-## running it (weee)
+## running it
 
 ```sh
 ./tapa
@@ -41,65 +35,38 @@ yes, that's the installation process. no complicated rituals required ;p
 ./tapa --theme tokyonight
 ./tapa --minimal
 ./tapa --device /dev/input/event3
+./tapa --version
 ```
 
 `--demo` is there if you just want to see what it looks like without setting anything up.
 
-## keyboard shortcuts :D
+## themes (20)
 
-- `t` switch themes
-- `c` switch terminal colours (ansi theme)
+| | | | |
+|---|---|---|---|
+| `ansi`<br>![ansi](themes/ansi.png) | `monochrome`<br>![monochrome](themes/monochrome.png) | `catppuccin`<br>![catppuccin](themes/catppuccin.png) | `tokyonight`<br>![tokyonight](themes/tokyonight.png) |
+| `gruvbox`<br>![gruvbox](themes/gruvbox.png) | `nord`<br>![nord](themes/nord.png) | `dracula`<br>![dracula](themes/dracula.png) | `rosepine`<br>![rosepine](themes/rosepine.png) |
+| `everforest`<br>![everforest](themes/everforest.png) | `kanagawa`<br>![kanagawa](themes/kanagawa.png) | `onedark`<br>![onedark](themes/onedark.png) | `solarized`<br>![solarized](themes/solarized.png) |
+| `cyberpunk`<br>![cyberpunk](themes/cyberpunk.png) | `synthwave`<br>![synthwave](themes/synthwave.png) | `matrix`<br>![matrix](themes/matrix.png) | `amber`<br>![amber](themes/amber.png) |
+| `ice`<br>![ice](themes/ice.png) | `sakura`<br>![sakura](themes/sakura.png) | `lava`<br>![lava](themes/lava.png) | `sunset`<br>![sunset](themes/sunset.png) |
+
+## keyboard shortcuts
+
+- `t` switch themes (saved automatically to `~/.config/tapa/config.json`)
+- `c` switch terminal colours (ansi theme, saved automatically)
 - `r` reset stats (peak and kpm)
-- `q` quit
-- `ctrl+c` also works, obviously
-
-## themes
-
-18 of them. `t` cycles through them in this order, or pick one at launch with `--theme <name>`: `./tapa --theme cyberpunk`, that sort of thing. (the `c` key only does anything on ansi.)
-
-all shot the same way (pitch black terminal, demo mode):
-
-| | |
-|---|---|
-| **ansi** | **catppuccin** |
-| ![ansi](themes/ansi.png) | ![catppuccin](themes/catppuccin.png) |
-| **tokyonight** | **gruvbox** |
-| ![tokyonight](themes/tokyonight.png) | ![gruvbox](themes/gruvbox.png) |
-| **nord** | **dracula** |
-| ![nord](themes/nord.png) | ![dracula](themes/dracula.png) |
-| **rosepine** | **everforest** |
-| ![rosepine](themes/rosepine.png) | ![everforest](themes/everforest.png) |
-| **kanagawa** | **onedark** |
-| ![kanagawa](themes/kanagawa.png) | ![onedark](themes/onedark.png) |
-| **solarized** | **cyberpunk** |
-| ![solarized](themes/solarized.png) | ![cyberpunk](themes/cyberpunk.png) |
-| **synthwave** | **matrix** |
-| ![synthwave](themes/synthwave.png) | ![matrix](themes/matrix.png) |
-| **amber** | **ice** |
-| ![amber](themes/amber.png) | ![ice](themes/ice.png) |
-| **sakura** | **lava** |
-| ![sakura](themes/sakura.png) | ![lava](themes/lava.png) |
+- `q` / `ctrl+c` quit
 
 ## a small linux caveat
 
-linux doesn't let ordinary applications access keyboard input devices by default. to use tapa with your keyboard, you'll need to add your user to the `input` group and log back in.
+linux doesn't let ordinary applications access keyboard input devices by default. to use tapa with your keyboard, add your user to the `input` group and log back in:
 
 ```sh
 sudo usermod -aG input $USER
 ```
 
-you can skip all that and use `./tapa --demo` if you just want to have a look.
+tapa opens all detected `*-event-kbd` devices at once (deduplicated by symlink), so a plugged-in mouse macro interface won't hijack your real keyboard. if one device disconnects, the other readers keep running.
 
 also, tapa doesn't draw a background colour. it just sits in your terminal and gets along with whatever colours you've already chosen.
-
-## if you want to re-record the demo
-
-`demo.tape` is the vhs script behind `demo.gif`: all 18 themes, all the keys, the flags, the lot, against a pitch black terminal. it builds `./tapa` itself while hidden, so you just need go, vhs, ffmpeg and ttyd:
-
-```sh
-vhs demo.tape
-```
-
-that's pretty much it. a tiny terminal toy that makes typing look unnecessarily interesting.
 
 have fun :)

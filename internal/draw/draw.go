@@ -27,6 +27,7 @@ type Theme struct {
 // Themes contains all 20 built-in color palettes, tuned for smooth luminance ramps.
 var Themes = []Theme{
 	{"ansi", [5]string{"", "", "", "", ""}},
+	{"monochrome", [5]string{"#8a8a8a", "#a3a3a3", "#bdbdbd", "#d6d6d6", "#efefef"}},
 	{"catppuccin", [5]string{"#94e2d5", "#89dceb", "#89b4fa", "#b4befe", "#cba6f7"}},
 	{"tokyonight", [5]string{"#7aa2f7", "#7dcfff", "#89b4fa", "#9d7cd8", "#bb9af7"}},
 	{"gruvbox", [5]string{"#98971a", "#b8bb26", "#c9b324", "#d79921", "#e59c28"}},
@@ -44,6 +45,7 @@ var Themes = []Theme{
 	{"ice", [5]string{"#468faf", "#589db8", "#6baec4", "#84c1d4", "#a9d6e5"}},
 	{"sakura", [5]string{"#bd6083", "#cc7492", "#da88a2", "#e6a4b4", "#f0c2c9"}},
 	{"lava", [5]string{"#c9402a", "#d6522e", "#e36634", "#ef7c3c", "#f99648"}},
+	{"sunset", [5]string{"#b56576", "#cc6f73", "#e56b6f", "#ea8c7d", "#eaac8b"}},
 }
 
 // ThemeNames returns the names of all built-in themes.

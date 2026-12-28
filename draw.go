@@ -40,6 +40,15 @@ var themes = []theme{
 	{"rosepine", [5]string{"#31748f", "#5b9eb0", "#9ccfd8", "#c4a7e7", "#ebbcba"}},
 	{"everforest", [5]string{"#7fbbb3", "#83c092", "#9ec486", "#a7c080", "#dbbc7f"}},
 	{"kanagawa", [5]string{"#658594", "#7e9cd8", "#7fb4ca", "#957fb8", "#d27e99"}},
+	{"onedark", [5]string{"#56b6c2", "#5fb2d8", "#61afef", "#9c8ce6", "#c678dd"}},
+	{"solarized", [5]string{"#268bd2", "#2aa198", "#58a274", "#859900", "#b58900"}},
+	{"cyberpunk", [5]string{"#7b2cbf", "#9d4edd", "#c77dff", "#72efdd", "#00f5d4"}},
+	{"synthwave", [5]string{"#7209b7", "#a53860", "#d45087", "#ff7edb", "#ff9cee"}},
+	{"matrix", [5]string{"#005f00", "#007f00", "#00a63e", "#00c853", "#69f0ae"}},
+	{"amber", [5]string{"#8c5200", "#b36b00", "#d98c00", "#ffaa00", "#ffd166"}},
+	{"ice", [5]string{"#2a6f97", "#3a7fa8", "#468faf", "#61a5c2", "#a9d6e5"}},
+	{"sakura", [5]string{"#a44a6f", "#bd6083", "#d47c96", "#e6a4b4", "#f3d7ca"}},
+	{"lava", [5]string{"#9d0208", "#d00000", "#dc2f02", "#e85d04", "#faa307"}},
 }
 
 func render(r *rhythm, now time.Time, w, h int, themeIdx, colorIdx int, minimal bool) string {

@@ -1,9 +1,11 @@
 package draw
 
 import (
+	"strings"
 	"testing"
 	"time"
 
+	"charm.land/lipgloss/v2"
 	"github.com/xkill0labs/tapa/internal/rhythm"
 )
 
@@ -26,6 +28,23 @@ func TestRenderBoundsAndThemes(t *testing.T) {
 	}
 	if len(Themes) != 20 {
 		t.Fatalf("got %d themes, want 20", len(Themes))
+	}
+}
+
+func TestRenderLineWidthsNeverExceedPane(t *testing.T) {
+	now := time.Now()
+	r := rhythm.New(16)
+	r.Tap(now)
+	r.Tick(now)
+	for _, w := range []int{1, 2, 3, 4, 5, 8, 19, 20, 21, 30, 40, 80} {
+		for _, h := range []int{1, 2, 4, 8} {
+			out := Render(r, now, w, h, 0, 6, false)
+			for i, line := range strings.Split(out, "\n") {
+				if got := lipgloss.Width(line); got > w {
+					t.Fatalf("w=%d h=%d line %d display width %d exceeds pane: %q", w, h, i, got, line)
+				}
+			}
+		}
 	}
 }
 

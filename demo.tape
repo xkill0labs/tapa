@@ -6,7 +6,7 @@ Set Shell "bash"
 Set FontFamily "JetBrainsMono Nerd Font"
 Set FontSize 18
 Set Width 920
-Set Height 280
+Set Height 310
 Set Padding 20
 Set Framerate 60
 Set TypingSpeed 35ms

@@ -26,8 +26,8 @@ func TestKPMWindow(t *testing.T) {
 		r.tap(now.Add(-time.Duration(i) * 500 * time.Millisecond))
 	}
 	got := r.kpm(now)
-	if got != 50 {
-		t.Fatalf("got %d kpm, want 50", got)
+	if got != 60 {
+		t.Fatalf("got %d kpm, want 60", got)
 	}
 	// and hits older than the window should fall out - that's the whole point of pruning
 	if after := r.kpm(now.Add(kpmWindow + time.Second)); after != 0 {

@@ -52,10 +52,12 @@ pre-built binaries for `linux/amd64` and `linux/arm64` (plus `checksums.txt`) ar
 
 ## keyboard shortcuts
 
-- `t` switch themes (saved automatically to `~/.config/tapa/config.json`)
+- `t` switch themes (saved automatically, see the config note)
 - `c` switch terminal colours (ansi theme, saved automatically)
 - `r` reset stats (peak and kpm)
 - `q` / `ctrl+c` quit
+
+a quick config note: your theme and ansi colour choice live in `config.json` inside your XDG config directory (`$XDG_CONFIG_HOME/tapa/config.json`, which is usually `~/.config/tapa/config.json`). if that file is broken or can't be written, tapa warns you and starts fresh instead of silently forgetting everything. think of it as a tiny paper note taped to the monitor.
 
 ## a small linux caveat
 
@@ -65,7 +67,7 @@ linux doesn't let ordinary applications access keyboard input devices by default
 sudo usermod -aG input $USER
 ```
 
-tapa opens all detected `*-event-kbd` devices at once (deduplicated by symlink), so a plugged-in mouse macro interface won't hijack your real keyboard. if one device disconnects, the other readers keep running.
+tapa opens all detected `*-event-kbd` devices at once (deduplicated by symlink), so a plugged-in mouse macro interface won't hijack your real keyboard. each one still has to prove it's a keyboard via kernel capabilities before tapa trusts it. if one device disconnects, the other readers keep running, and the dead one says so in the status line instead of going quiet.
 
 also, tapa doesn't draw a background colour. it just sits in your terminal and gets along with whatever colours you've already chosen.
 

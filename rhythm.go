@@ -110,6 +110,11 @@ func (r *rhythm) tick(now time.Time) {
 		}
 	}
 
+	// pull each bar a little towards its neighbours. otherwise every bin
+	// is its own little island and the whole thing looks spiky.
+	for i := 1; i < n-1; i++ {
+		r.bins[i] = r.bins[i]*0.72 + (r.bins[i-1]+r.bins[i+1])*0.14
+	}
 
 	r.prune(now)
 	if cur := r.kpm(now); cur > r.peak {

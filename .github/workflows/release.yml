@@ -1,0 +1,37 @@
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: test
+        run: go test -race ./...
+
+      - name: build
+        run: |
+          mkdir -p dist
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="-s -w" -o dist/tapa-linux-amd64 .
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -ldflags="-s -w" -o dist/tapa-linux-arm64 .
+          (cd dist && sha256sum tapa-* > checksums.txt)
+
+      - uses: softprops/action-gh-release@v3
+        with:
+          files: |
+            dist/tapa-linux-amd64
+            dist/tapa-linux-arm64
+            dist/checksums.txt
+          generate_release_notes: true

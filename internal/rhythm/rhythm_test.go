@@ -49,6 +49,19 @@ func TestKPMOutOfOrderTimestamps(t *testing.T) {
 	}
 }
 
+func TestKPMFutureAndBoundaryTimestamps(t *testing.T) {
+	now := time.Now()
+	r := New(8)
+	r.hits = []time.Time{
+		now.Add(-Window),                   // exactly at the cutoff: kept
+		now.Add(-Window - time.Nanosecond), // 1ns too old: dropped
+		now.Add(2 * time.Minute),           // future timestamp: kept, still counts
+	}
+	if got := r.KPM(now); got != 20 {
+		t.Fatalf("got %d kpm, want 20 (boundary + future hits kept, 1ns-old dropped)", got)
+	}
+}
+
 func TestReset(t *testing.T) {
 	now := time.Now()
 	r := New(8)

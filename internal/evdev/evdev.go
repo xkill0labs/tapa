@@ -1,4 +1,4 @@
-package main
+package evdev
 
 import (
 	"encoding/binary"
@@ -12,15 +12,16 @@ import (
 )
 
 // 64-bit linux struct input_event: sec(8) + usec(8) + type(2) + code(2) + value(4)
-const inputEventSize = 24
+const EventSize = 24
 
-func openEvdevs(path string) ([]*os.File, []string, error) {
+// Open opens either the specified device path or all detected *-event-kbd devices.
+func Open(path string) ([]*os.File, []string, error) {
 	var paths []string
 	if path != "" {
 		paths = []string{path}
 	} else {
 		var err error
-		paths, err = findKeyboards()
+		paths, err = FindKeyboards()
 		if err != nil {
 			return nil, nil, err
 		}
@@ -29,22 +30,25 @@ func openEvdevs(path string) ([]*os.File, []string, error) {
 	var files []*os.File
 	var opened []string
 	var lastErr error
+	var failedPath string
 	for _, p := range paths {
 		f, err := os.Open(p)
 		if err != nil {
 			lastErr = err
+			failedPath = p
 			continue
 		}
 		files = append(files, f)
 		opened = append(opened, p)
 	}
 	if len(files) == 0 {
-		return nil, nil, fmt.Errorf("open %s: %w (add yourself with: sudo usermod -aG input $USER, or run with --demo)", paths[0], lastErr)
+		return nil, nil, fmt.Errorf("open %s: %w (add yourself with: sudo usermod -aG input $USER, or run with --demo)", failedPath, lastErr)
 	}
 	return files, opened, nil
 }
 
-func findKeyboards() ([]string, error) {
+// FindKeyboards discovers deduplicated keyboard event device paths.
+func FindKeyboards() ([]string, error) {
 	seen := make(map[string]bool)
 	var out []string
 
@@ -104,26 +108,34 @@ func findKeyboards() ([]string, error) {
 	return out, nil
 }
 
-func readEvdev(f *os.File, ch chan<- time.Time, done <-chan struct{}) {
-	buf := make([]byte, inputEventSize)
+// ParseEvent checks only EV_KEY (1) press (1).
+// tapa skips buf[18:20] completely so it never reads what key you pressed.
+func ParseEvent(buf []byte) bool {
+	if len(buf) != EventSize {
+		return false
+	}
+	evType := binary.LittleEndian.Uint16(buf[16:18])
+	evVal := binary.LittleEndian.Uint32(buf[20:24])
+	return evType == 1 && evVal == 1
+}
+
+// Read streams key-press timestamps from f until EOF, read error, or done is closed.
+func Read(f io.Reader, ch chan<- time.Time, done <-chan struct{}) {
+	buf := make([]byte, EventSize)
 	for {
 		// ReadFull preserves partial reads instead of silently dropping records
 		if _, err := io.ReadFull(f, buf); err != nil {
 			return
 		}
-
-		evType := binary.LittleEndian.Uint16(buf[16:18])
-		// tapa skips buf[18:20] completely so it never knows what key you pressed
-		evVal := binary.LittleEndian.Uint32(buf[20:24])
-
-		if evType == 1 && evVal == 1 {
-			select {
-			case ch <- time.Now():
-			case <-done:
-				return
-			default:
-				// drop if the tui loop is momentarily busy rather than stalling reads
-			}
+		if !ParseEvent(buf) {
+			continue
+		}
+		select {
+		case ch <- time.Now():
+		case <-done:
+			return
+		default:
+			// drop if the tui loop is momentarily busy rather than stalling reads
 		}
 	}
 }

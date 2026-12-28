@@ -1,4 +1,4 @@
-module tapa
+module github.com/xkill0labs/tapa
 
 go 1.27.5
 

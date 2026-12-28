@@ -25,21 +25,24 @@ var colorSlots = []int{6, 4, 5, 2, 3, 1, 7}
 
 type tickMsg time.Time
 type hitMsg time.Time
+type errMsg struct{ err error }
 
 type model struct {
 	r        *rhythm.State
 	hits     <-chan time.Time
+	errs     <-chan error
 	done     <-chan struct{}
 	w, h     int
 	themeIdx int
 	colorIdx int
 	minimal  bool
 	cfgPath  string
+	warn     string
 	now      time.Time
 }
 
 func (m model) Init() tea.Cmd {
-	return tea.Batch(tickCmd(), waitHit(m.hits, m.done))
+	return tea.Batch(tickCmd(), waitHit(m.hits, m.done), waitErr(m.errs, m.done))
 }
 
 func tickCmd() tea.Cmd {
@@ -56,6 +59,17 @@ func waitHit(ch <-chan time.Time, done <-chan struct{}) tea.Cmd {
 				return nil
 			}
 			return hitMsg(t)
+		case <-done:
+			return nil
+		}
+	}
+}
+
+func waitErr(ch <-chan error, done <-chan struct{}) tea.Cmd {
+	return func() tea.Msg {
+		select {
+		case e := <-ch:
+			return errMsg{e}
 		case <-done:
 			return nil
 		}
@@ -85,6 +99,11 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 
+	case errMsg:
+		// a keyboard died or a save failed: show it instead of going quiet
+		m.warn = msg.err.Error()
+		return m, waitErr(m.errs, m.done)
+
 	case hitMsg:
 		t := time.Time(msg)
 		m.now = t
@@ -100,18 +119,27 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-func (m model) saveConfig() {
+func (m *model) saveConfig() {
 	if m.cfgPath == "" {
 		return
 	}
-	_ = config.Save(m.cfgPath, config.Config{
+	if err := config.Save(m.cfgPath, config.Config{
 		Theme: draw.Themes[m.themeIdx].Name,
 		Color: m.colorIdx,
-	})
+	}); err != nil {
+		m.warn = fmt.Sprintf("couldn't save config (%v), theme changes won't stick", err)
+	}
 }
 
 func (m model) View() tea.View {
 	content := draw.Render(m.r, m.now, m.w, m.h, m.themeIdx, colorSlots[m.colorIdx], m.minimal)
+	if m.warn != "" && m.w > 0 {
+		warn := m.warn
+		if r := []rune(warn); len(r) > m.w {
+			warn = string(r[:m.w])
+		}
+		content += "\n" + lipgloss.NewStyle().Foreground(lipgloss.Color("#f9e2af")).Render(warn)
+	}
 	v := tea.NewView(content)
 	v.AltScreen = true
 	return v
@@ -168,6 +196,12 @@ func main() {
 	}
 	flag.Parse()
 
+	if err := validateArgs(flag.Args(), *demo, *device); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		flag.Usage()
+		os.Exit(2)
+	}
+
 	if *showVersion {
 		fmt.Printf("tapa %s\n", version)
 		return
@@ -180,10 +214,21 @@ func main() {
 		}
 	})
 
-	cfgPath, _ := config.Path()
+	cfgPath, cfgErr := config.Path()
+	if cfgErr != nil {
+		printWarn(fmt.Errorf("no config path available (%v), preferences won't be saved", cfgErr))
+		cfgPath = ""
+	}
 	var cfg config.Config
 	if cfgPath != "" {
-		cfg, _ = config.Load(cfgPath)
+		var lerr error
+		cfg, lerr = config.Load(cfgPath)
+		if lerr != nil {
+			// a broken config must not crash tapa, but it also must not
+			// fail silently: say so once, then start fresh
+			printWarn(fmt.Errorf("config at %s looks broken (%v), starting fresh", cfgPath, lerr))
+			cfg = config.Config{}
+		}
 	}
 
 	selectedTheme := *themeName
@@ -218,27 +263,32 @@ func main() {
 	}
 
 	hits := make(chan time.Time, 256)
+	errs := make(chan error, 16)
 	done := make(chan struct{})
 	defer close(done)
 
 	if *demo {
 		go runDemo(hits, done)
 	} else {
-		files, _, err := evdev.Open(*device)
+		files, opened, warnings, err := evdev.Open(*device)
 		if err != nil {
 			printErr(err)
 			os.Exit(1)
 		}
-		for _, f := range files {
+		for _, w := range warnings {
+			printWarn(w)
+		}
+		for i, f := range files {
 			f := f
 			defer func() { _ = f.Close() }()
-			go evdev.Read(f, hits, done)
+			go evdev.Read(opened[i], f, hits, done, errs)
 		}
 	}
 
 	m := model{
 		r:        rhythm.New(40),
 		hits:     hits,
+		errs:     errs,
 		done:     done,
 		w:        40,
 		h:        8,
@@ -250,10 +300,32 @@ func main() {
 	}
 
 	p := tea.NewProgram(m)
-	if _, err := p.Run(); err != nil {
+	finalModel, err := p.Run()
+	if err != nil {
 		printErr(err)
 		os.Exit(1)
 	}
+	if fm, ok := finalModel.(model); ok && fm.warn != "" {
+		printWarn(fmt.Errorf("%s", fm.warn))
+	}
+}
+
+// validateArgs rejects flag combinations that make no sense, instead of
+// quietly ignoring whatever the user typed.
+func validateArgs(args []string, demo bool, device string) error {
+	if len(args) > 0 {
+		return fmt.Errorf("unexpected arguments: %s", strings.Join(args, " "))
+	}
+	if demo && device != "" {
+		return fmt.Errorf("--demo and --device can't be used together: demo invents typing, device picks a real keyboard, pick one")
+	}
+	return nil
+}
+
+func printWarn(err error) {
+	label := lipgloss.NewStyle().Foreground(lipgloss.Color("#f9e2af")).Bold(true).Render("WARN")
+	msg := lipgloss.NewStyle().Foreground(lipgloss.Color("#f5e0dc")).Render(err.Error())
+	fmt.Fprintf(os.Stderr, "%s %s\n", label, msg)
 }
 
 func printErr(err error) {

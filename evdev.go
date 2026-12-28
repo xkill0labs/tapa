@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/binary"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -10,49 +11,78 @@ import (
 	"time"
 )
 
-// 64-bit linux struct input_event is 24 bytes: sec(8) + usec(8) + type(2)
-// + code(2) + value(4). hard-coding that here is a bit fragile, but reading
-// fixed-size records is all this needs to do, and it works on amd64/arm64.
+// 64-bit linux struct input_event: sec(8) + usec(8) + type(2) + code(2) + value(4)
 const inputEventSize = 24
 
-func openEvdev(path string) (*os.File, string, error) {
-	if path == "" {
+func openEvdevs(path string) ([]*os.File, []string, error) {
+	var paths []string
+	if path != "" {
+		paths = []string{path}
+	} else {
 		var err error
-		path, err = findKeyboard()
+		paths, err = findKeyboards()
 		if err != nil {
-			return nil, "", err
+			return nil, nil, err
 		}
 	}
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, path, fmt.Errorf("open %s: %w (you probably need to join the input group: sudo usermod -aG input $USER, or just use --demo)", path, err)
+
+	var files []*os.File
+	var opened []string
+	var lastErr error
+	for _, p := range paths {
+		f, err := os.Open(p)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		files = append(files, f)
+		opened = append(opened, p)
 	}
-	return f, path, nil
+	if len(files) == 0 {
+		return nil, nil, fmt.Errorf("open %s: %w (add yourself with: sudo usermod -aG input $USER, or run with --demo)", paths[0], lastErr)
+	}
+	return files, opened, nil
 }
 
-func findKeyboard() (string, error) {
-	// by-path first: the names say which physical port a device is on, and
-	// the -event-kbd suffix is what keeps us off mice and power buttons.
-	matches, err := filepath.Glob("/dev/input/by-path/*-event-kbd")
-	if err == nil && len(matches) > 0 {
-		sort.Strings(matches)
-		return matches[0], nil
+func findKeyboards() ([]string, error) {
+	seen := make(map[string]bool)
+	var out []string
+
+	add := func(p string) {
+		// resolve symlinks so pci-* and usb-* aliases don't open the same eventN twice
+		real, err := filepath.EvalSymlinks(p)
+		if err != nil {
+			real = p
+		}
+		if seen[real] {
+			return
+		}
+		seen[real] = true
+		out = append(out, p)
 	}
 
-	// by-id next. same keyboard-only suffix, just keyed to the device
-	// itself rather than the port it happens to be plugged into.
-	matches, err = filepath.Glob("/dev/input/by-id/*-event-kbd")
-	if err == nil && len(matches) > 0 {
-		sort.Strings(matches)
-		return matches[0], nil
+	// listen to every *-event-kbd device so a gaming mouse macro interface
+	// can't steal focus from the real keyboard
+	for _, pattern := range []string{
+		"/dev/input/by-path/*-event-kbd",
+		"/dev/input/by-id/*-event-kbd",
+	} {
+		matches, err := filepath.Glob(pattern)
+		if err == nil {
+			sort.Strings(matches)
+			for _, m := range matches {
+				add(m)
+			}
+		}
+	}
+	if len(out) > 0 {
+		return out, nil
 	}
 
-	// last resort: read the device names from sysfs and guess. this is
-	// less reliable than the by-path/by-id links, but on odd setups it's
-	// sometimes all there is.
+	// last resort: scan event* names via sysfs
 	sysPaths, err := filepath.Glob("/sys/class/input/event*/device/name")
 	if err != nil {
-		return "", fmt.Errorf("scan input devices: %w", err)
+		return nil, fmt.Errorf("scan input devices: %w", err)
 	}
 	sort.Strings(sysPaths)
 	for _, p := range sysPaths {
@@ -64,28 +94,26 @@ func findKeyboard() (string, error) {
 		if strings.Contains(name, "keyboard") || strings.Contains(name, "at translated") {
 			parts := strings.Split(p, string(os.PathSeparator))
 			if len(parts) >= 5 {
-				return "/dev/input/" + parts[4], nil
+				add("/dev/input/" + parts[4])
 			}
 		}
 	}
-
-	return "", fmt.Errorf("no keyboard found under /dev/input (pass --device /dev/input/eventX, or try --demo)")
+	if len(out) == 0 {
+		return nil, fmt.Errorf("no keyboard found under /dev/input (pass --device /dev/input/eventX or --demo)")
+	}
+	return out, nil
 }
 
 func readEvdev(f *os.File, ch chan<- time.Time, done <-chan struct{}) {
 	buf := make([]byte, inputEventSize)
 	for {
-		n, err := f.Read(buf)
-		if err != nil {
+		// ReadFull preserves partial reads instead of silently dropping records
+		if _, err := io.ReadFull(f, buf); err != nil {
 			return
-		}
-		if n != inputEventSize {
-			continue
 		}
 
 		evType := binary.LittleEndian.Uint16(buf[16:18])
-		// buf[18:20] is the key code, and we deliberately never read it.
-		// tapa only cares that a key was pressed, not which one. keep it that way.
+		// tapa skips buf[18:20] completely so it never knows what key you pressed
 		evVal := binary.LittleEndian.Uint32(buf[20:24])
 
 		if evType == 1 && evVal == 1 {
@@ -94,8 +122,7 @@ func readEvdev(f *os.File, ch chan<- time.Time, done <-chan struct{}) {
 			case <-done:
 				return
 			default:
-				// the TUI is momentarily busy. drop this hit rather than
-				// block here and stall evdev reads; one missed beat is fine.
+				// drop if the tui loop is momentarily busy rather than stalling reads
 			}
 		}
 	}

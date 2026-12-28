@@ -110,10 +110,14 @@ func (r *rhythm) tick(now time.Time) {
 		}
 	}
 
-	// pull each bar a little towards its neighbours. otherwise every bin
-	// is its own little island and the whole thing looks spiky.
-	for i := 1; i < n-1; i++ {
-		r.bins[i] = r.bins[i]*0.72 + (r.bins[i-1]+r.bins[i+1])*0.14
+	// smooth into a copy so left and right neighbours both come from the same frame
+	if n > 2 {
+		smooth := make([]float64, n)
+		copy(smooth, r.bins)
+		for i := 1; i < n-1; i++ {
+			smooth[i] = r.bins[i]*0.72 + (r.bins[i-1]+r.bins[i+1])*0.14
+		}
+		copy(r.bins, smooth)
 	}
 
 	r.prune(now)

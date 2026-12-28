@@ -5,14 +5,16 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"os"
+	"strings"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 )
 
-// 60fps: smooth enough that the bars don't judder, without chewing through
-// CPU redrawing a corner pane that might sit there all day.
+const version = "0.2.0"
+
+// 60fps keeps the bars fluid without chewing through cpu in a corner pane
 const fps = 60
 
 var colorSlots = []int{6, 4, 5, 2, 3, 1, 7}
@@ -23,6 +25,7 @@ type hitMsg time.Time
 type model struct {
 	r        *rhythm
 	hits     <-chan time.Time
+	done     <-chan struct{}
 	w, h     int
 	themeIdx int
 	colorIdx int
@@ -31,7 +34,7 @@ type model struct {
 }
 
 func (m model) Init() tea.Cmd {
-	return tea.Batch(tickCmd(), waitHit(m.hits))
+	return tea.Batch(tickCmd(), waitHit(m.hits, m.done))
 }
 
 func tickCmd() tea.Cmd {
@@ -40,13 +43,17 @@ func tickCmd() tea.Cmd {
 	})
 }
 
-func waitHit(ch <-chan time.Time) tea.Cmd {
+func waitHit(ch <-chan time.Time, done <-chan struct{}) tea.Cmd {
 	return func() tea.Msg {
-		t, ok := <-ch
-		if !ok {
+		select {
+		case t, ok := <-ch:
+			if !ok {
+				return nil
+			}
+			return hitMsg(t)
+		case <-done:
 			return nil
 		}
-		return hitMsg(t)
 	}
 }
 
@@ -55,7 +62,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		m.w = msg.Width
 		m.h = msg.Height
-		// one bin per column, so the bars stay sharp when the pane is resized
+		// match the bin count to the pane width so bars stay sharp on resize
 		m.r.resize(m.w)
 		return m, nil
 
@@ -76,7 +83,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		t := time.Time(msg)
 		m.now = t
 		m.r.tap(t)
-		return m, waitHit(m.hits)
+		return m, waitHit(m.hits, m.done)
 
 	case tickMsg:
 		t := time.Time(msg)
@@ -94,9 +101,7 @@ func (m model) View() tea.View {
 	return v
 }
 
-// make up some typing in little bursts, so people can try tapa without
-// needing access to the input group. real typing isn't metronome-regular,
-// which is why most of these pauses are short and a few are oddly long.
+// synthetic bursty typing so anyone can try tapa without touching the input group
 func runDemo(ch chan<- time.Time, done <-chan struct{}) {
 	for {
 		burst := 6 + rand.IntN(14)
@@ -123,10 +128,11 @@ func runDemo(ch chan<- time.Time, done <-chan struct{}) {
 }
 
 func main() {
-	device := flag.String("device", "", "path to the evdev keyboard (default: auto-detect)")
-	demo := flag.Bool("demo", false, "fake some typing in bursts, so you can try it without keyboard access")
-	minimal := flag.Bool("minimal", false, "hide the kpm status line")
-	themeName := flag.String("theme", "catppuccin", "theme to start with")
+	device := flag.String("device", "", "evdev keyboard path (default: auto-detect)")
+	demo := flag.Bool("demo", false, "run synthetic bursty typing loop")
+	minimal := flag.Bool("minimal", false, "hide the stats footer")
+	themeName := flag.String("theme", "catppuccin", "starting color theme name")
+	showVersion := flag.Bool("version", false, "print version and exit")
 	flag.Usage = func() {
 		title := lipgloss.NewStyle().Foreground(lipgloss.Color("#cba6f7")).Bold(true).Render("tapa")
 		dim := lipgloss.NewStyle().Faint(true)
@@ -140,18 +146,32 @@ func main() {
 		fmt.Fprintf(os.Stderr, "  %s           run synthetic bursty typing loop\n", opt.Render("--demo"))
 		fmt.Fprintf(os.Stderr, "  %s        hide the stats footer\n", opt.Render("--minimal"))
 		fmt.Fprintf(os.Stderr, "  %s   starting theme (default: catppuccin)\n", opt.Render("--theme string"))
+		fmt.Fprintf(os.Stderr, "  %s        print version and exit\n", opt.Render("--version"))
 		fmt.Fprintf(os.Stderr, "\n%s\n", dim.Render("keys:"))
 		fmt.Fprintf(os.Stderr, "  %s   cycle theme    %s   cycle ansi color\n", opt.Render("t"), opt.Render("c"))
 		fmt.Fprintf(os.Stderr, "  %s   reset stats    %s   quit\n", opt.Render("r"), opt.Render("q"))
 	}
 	flag.Parse()
 
-	themeIdx := 0
+	if *showVersion {
+		fmt.Printf("tapa %s\n", version)
+		return
+	}
+
+	themeIdx := -1
 	for i, th := range themes {
 		if th.name == *themeName {
 			themeIdx = i
 			break
 		}
+	}
+	if themeIdx == -1 {
+		names := make([]string, len(themes))
+		for i, th := range themes {
+			names[i] = th.name
+		}
+		printErr(fmt.Errorf("unknown theme %q (available: %s)", *themeName, strings.Join(names, ", ")))
+		os.Exit(1)
 	}
 
 	hits := make(chan time.Time, 64)
@@ -161,18 +181,22 @@ func main() {
 	if *demo {
 		go runDemo(hits, done)
 	} else {
-		f, _, err := openEvdev(*device)
+		files, _, err := openEvdevs(*device)
 		if err != nil {
 			printErr(err)
 			os.Exit(1)
 		}
-		defer func() { _ = f.Close() }()
-		go readEvdev(f, hits, done)
+		for _, f := range files {
+			f := f
+			defer func() { _ = f.Close() }()
+			go readEvdev(f, hits, done)
+		}
 	}
 
 	m := model{
 		r:        newRhythm(40),
 		hits:     hits,
+		done:     done,
 		w:        40,
 		h:        8,
 		themeIdx: themeIdx,

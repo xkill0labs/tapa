@@ -1,6 +1,6 @@
-# the full tour: every theme, every key that does anything, both quit keys,
-# and the flags. needs vhs + ffmpeg + ttyd + go: `vhs demo.tape`
-Output demo.gif
+# the full tour: flags, version, every theme (all 20), every key, and both quit keys.
+# needs vhs + ffmpeg + ttyd + go: `vhs assets/demo.tape`
+Output assets/demo.gif
 
 Set Shell "bash"
 Set FontFamily "JetBrainsMono Nerd Font"
@@ -19,14 +19,17 @@ Set Theme { "name": "pitch-black", "background": "#000000", "foreground": "#e8e8
 
 # build while nobody's watching, then clear the stage
 Hide
-Type "go build -o tapa ."
+Type "go build -o tapa ./cmd/tapa"
 Enter
 Sleep 4s
 Type "clear"
 Enter
 Show
 
-# the flags first. --device rides along in here too (auto-detect is the default)
+# flags and version first
+Type "./tapa --version"
+Enter
+Sleep 1.2s
 Type "./tapa -h"
 Enter
 Sleep 3s
@@ -42,7 +45,7 @@ Sleep 1s
 Type "c"
 Sleep 1s
 
-# t walks through every gradient theme, in order: catppuccin ... lava
+# t walks through all 19 gradient themes: monochrome, catppuccin ... lava, sunset
 Type "t"
 Sleep 1.4s
 Type "t"
@@ -54,7 +57,7 @@ Sleep 1.4s
 Type "t"
 Sleep 1.4s
 
-# r resets the peak (and the kpm window) mid-tour - watch the status line
+# r resets the peak and kpm window mid-tour - watch the status line
 Type "r"
 Sleep 1.2s
 
@@ -82,8 +85,12 @@ Type "t"
 Sleep 1.4s
 Type "t"
 Sleep 1.4s
+Type "t"
+Sleep 1.4s
+Type "t"
+Sleep 1.4s
 
-# lava's the last one. q quits.
+# sunset's the last one. q quits.
 Type "q"
 Sleep 1s
 

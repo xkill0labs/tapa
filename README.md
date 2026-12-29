@@ -19,13 +19,55 @@ it keeps recent key-press timestamps around for six seconds for the rolling KPM 
 - no network access
 - everything stays on your machine
 
-## building it
+## installing
+
+### arch linux
+
+tapa is available on the AUR as `tapa-bin`.
+
+with yay:
 
 ```sh
-go build -o tapa ./cmd/tapa
+yay -S tapa-bin
 ```
 
-pre-built binaries for `linux/amd64` and `linux/arm64` (plus `checksums.txt`) are attached to each github release.
+or paru:
+
+```sh
+paru -S tapa-bin
+```
+
+the AUR package is maintained by my close friend [Rafael Baboni Dominiquini](https://github.com/Dominiquini). it might take a little while for new releases to show up there.
+
+if you want the latest version, you can grab the binaries directly from [GitHub releases](https://github.com/xkill0labs/tapa/releases).
+
+### nix
+
+run it directly with flakes:
+
+```sh
+nix run github:xkill0labs/tapa
+```
+
+or install it into your profile:
+
+```sh
+nix profile install github:xkill0labs/tapa
+```
+
+### pre-built binaries
+
+pre-built binaries for `linux/amd64` and `linux/arm64` are available on the [releases page](https://github.com/xkill0labs/tapa/releases), along with `checksums.txt`.
+
+### building from source
+
+you'll need Go installed.
+
+```sh
+git clone https://github.com/xkill0labs/tapa.git
+cd tapa
+go build -o tapa ./cmd/tapa
+```
 
 ## running it
 

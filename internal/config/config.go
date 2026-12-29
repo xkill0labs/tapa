@@ -1,19 +1,124 @@
 package config
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strings"
 )
 
-// Config holds the user's saved theme and ansi color slot.
-type Config struct {
-	Theme string `json:"theme,omitempty"`
-	Color int    `json:"color,omitempty"`
+const (
+	DefaultMode              = "bars"
+	DefaultFPS               = 60
+	DefaultDecay             = 0.92
+	DefaultSensitivity       = 1.0
+	DefaultWaveTauMs         = 1200
+	DefaultActiveThresholdMs = 2000
+)
+
+var validModes = map[string]bool{
+	"bars":     true,
+	"waveform": true,
+	"mirrored": true,
 }
 
-// Path returns the default config file path under XDG_CONFIG_HOME or ~/.config.
+var hexColorRe = regexp.MustCompile(`^#[0-9a-fA-F]{6}$`)
+
+// config holds the user's saved theme, visualization, and animation settings.
+type Config struct {
+	Theme             string               `json:"theme"`
+	Color             int                  `json:"color"`
+	Mode              string               `json:"mode"`
+	ShowWave          *bool                `json:"show_wave"`
+	ShowActiveKPM     *bool                `json:"show_active_kpm"`
+	WaveTauMs         int                  `json:"wave_tau_ms"`
+	ActiveThresholdMs int                  `json:"active_threshold_ms"`
+	Decay             float64              `json:"decay"`
+	Sensitivity       float64              `json:"sensitivity"`
+	FPS               int                  `json:"fps"`
+	CustomThemes      map[string][5]string `json:"custom_themes,omitempty"`
+}
+
+// showwaveenabled returns whether the rolling waveform overlay is enabled (default false).
+func (c Config) ShowWaveEnabled() bool {
+	if c.ShowWave == nil {
+		return false
+	}
+	return *c.ShowWave
+}
+
+// showactivekpmenabled returns whether active-time kpm is shown in the footer (default true).
+func (c Config) ShowActiveKPMEnabled() bool {
+	if c.ShowActiveKPM == nil {
+		return true
+	}
+	return *c.ShowActiveKPM
+}
+
+// validate checks fields and clamps/normalizes out-of-range values into safe defaults.
+// it returns an error if a structural field (such as a custom theme color) is invalid.
+func (c *Config) Validate() error {
+	if c.Color < 0 || c.Color > 6 {
+		c.Color = 0
+	}
+	if c.Mode != "" {
+		c.Mode = strings.ToLower(strings.TrimSpace(c.Mode))
+		if !validModes[c.Mode] {
+			return fmt.Errorf("invalid mode %q (expected bars, waveform, or mirrored)", c.Mode)
+		}
+	}
+	if c.WaveTauMs != 0 {
+		if c.WaveTauMs < 100 {
+			c.WaveTauMs = 100
+		} else if c.WaveTauMs > 15000 {
+			c.WaveTauMs = 15000
+		}
+	}
+	if c.ActiveThresholdMs != 0 {
+		if c.ActiveThresholdMs < 200 {
+			c.ActiveThresholdMs = 200
+		} else if c.ActiveThresholdMs > 30000 {
+			c.ActiveThresholdMs = 30000
+		}
+	}
+	if c.Decay != 0 {
+		if c.Decay < 0.50 {
+			c.Decay = 0.50
+		} else if c.Decay > 0.99 {
+			c.Decay = 0.99
+		}
+	}
+	if c.Sensitivity != 0 {
+		if c.Sensitivity < 0.2 {
+			c.Sensitivity = 0.2
+		} else if c.Sensitivity > 5.0 {
+			c.Sensitivity = 5.0
+		}
+	}
+	if c.FPS != 0 {
+		if c.FPS < 10 {
+			c.FPS = 10
+		} else if c.FPS > 120 {
+			c.FPS = 120
+		}
+	}
+	for name, stops := range c.CustomThemes {
+		if strings.TrimSpace(name) == "" {
+			return fmt.Errorf("custom theme name cannot be empty")
+		}
+		for i, s := range stops {
+			if !hexColorRe.MatchString(s) {
+				return fmt.Errorf("custom theme %q stop %d: invalid hex color %q (expected #RRGGBB)", name, i, s)
+			}
+		}
+	}
+	return nil
+}
+
+// path returns the default config file path under xdg_config_home or ~/.config.
 func Path() (string, error) {
 	dir, err := os.UserConfigDir()
 	if err != nil {
@@ -22,7 +127,7 @@ func Path() (string, error) {
 	return filepath.Join(dir, "tapa", "config.json"), nil
 }
 
-// Load reads config from path. A missing file returns an empty Config and nil error.
+// load reads config from path. a missing or empty file returns an empty config and nil error.
 func Load(path string) (Config, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
@@ -31,15 +136,21 @@ func Load(path string) (Config, error) {
 		}
 		return Config{}, err
 	}
+	if len(bytes.TrimSpace(b)) == 0 {
+		return Config{}, nil
+	}
 	var cfg Config
 	if err := json.Unmarshal(b, &cfg); err != nil {
+		return Config{}, err
+	}
+	if err := cfg.Validate(); err != nil {
 		return Config{}, err
 	}
 	return cfg, nil
 }
 
-// Save writes cfg to path atomically via a temp file in the same directory.
-// The temp file is removed again if anything fails halfway, and both the
+// save writes cfg to path atomically via a temp file in the same directory.
+// the temp file is removed again if anything fails halfway, and both the
 // directory (0700) and the file (0600) are created owner-only: your saved
 // theme is not interesting, but it is still yours.
 func Save(path string, cfg Config) error {

@@ -428,6 +428,13 @@ func main() {
 		now:           time.Now(),
 	}
 
+	// ask the terminal for its real ansi palette before bubbletea starts
+	// reading the tty. two readers on one terminal eat each other's input,
+	// and the render path only ever looks at the cache from here on.
+	if draw.Themes[themeIdx].Name == "ansi" {
+		draw.PrewarmANSIColors(colorSlots)
+	}
+
 	p := tea.NewProgram(m)
 	finalModel, err := p.Run()
 	if err != nil {
@@ -451,14 +458,17 @@ func validateArgs(args []string, demo bool, device string) error {
 	return nil
 }
 
+// printwarn and printerr sanitize before printing: device names and config
+// contents are untrusted text and must not smuggle escape sequences into
+// the user's terminal via an error message.
 func printWarn(err error) {
 	label := lipgloss.NewStyle().Foreground(lipgloss.Color("#f9e2af")).Bold(true).Render("WARN")
-	msg := lipgloss.NewStyle().Foreground(lipgloss.Color("#f5e0dc")).Render(err.Error())
+	msg := lipgloss.NewStyle().Foreground(lipgloss.Color("#f5e0dc")).Render(draw.SanitizeText(err.Error()))
 	fmt.Fprintf(os.Stderr, "%s %s\n", label, msg)
 }
 
 func printErr(err error) {
 	label := lipgloss.NewStyle().Foreground(lipgloss.Color("#f7768e")).Bold(true).Render("ERROR")
-	msg := lipgloss.NewStyle().Foreground(lipgloss.Color("#ff9e64")).Render(err.Error())
+	msg := lipgloss.NewStyle().Foreground(lipgloss.Color("#ff9e64")).Render(draw.SanitizeText(err.Error()))
 	fmt.Fprintf(os.Stderr, "%s %s\n", label, msg)
 }

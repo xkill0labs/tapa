@@ -8,6 +8,10 @@ you know cava? the thing that makes pretty bars when music is playing? well, thi
 
 it watches key press timings and turns them into moving bars. nothing particularly life-changing, but it's rather fun to look at while pretending to be productive.
 
+| `bars` | `waveform` | `mirrored` |
+|---|---|---|
+| ![bars](assets/bars.png) | ![waveform](assets/waveform.png) | ![mirrored](assets/mirrored.png) |
+
 ## about privacy...
 
 before anyone gets suspicious: tapa reads raw linux `struct input_event` records (24 bytes) to notice *when* a key is pressed, ignores the keycode bytes (`buf[18:20]`) completely, and clears the reusable read buffer immediately after each event. which key it was is never interpreted, stored, logged, or sent anywhere.

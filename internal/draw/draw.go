@@ -3,8 +3,10 @@ package draw
 import (
 	"fmt"
 	"math"
+	"sort"
 	"strings"
 	"time"
+	"unicode"
 
 	"charm.land/lipgloss/v2"
 	"github.com/xkill0labs/tapa/internal/rhythm"
@@ -67,8 +69,21 @@ type Options struct {
 	ShowActiveKPM bool
 }
 
-// registercustomthemes appends validated custom themes to themes, skipping
-// names that collide with existing themes.
+// sanitizetext strips control characters so untrusted device or theme names
+// cannot inject terminal escape sequences.
+func SanitizeText(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		if unicode.IsControl(r) {
+			continue
+		}
+		b.WriteRune(r)
+	}
+	return strings.TrimSpace(b.String())
+}
+
+// registercustomthemes appends validated custom themes to themes in sorted
+// order, skipping empty, control-only, or colliding names.
 func RegisterCustomThemes(custom map[string][5]string) {
 	if len(custom) == 0 {
 		return
@@ -77,11 +92,17 @@ func RegisterCustomThemes(custom map[string][5]string) {
 	for _, th := range Themes {
 		existing[th.Name] = true
 	}
-	for name, stops := range custom {
-		if existing[name] {
+	names := make([]string, 0, len(custom))
+	for name := range custom {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, rawName := range names {
+		name := SanitizeText(rawName)
+		if name == "" || existing[name] {
 			continue
 		}
-		Themes = append(Themes, Theme{Name: name, Stops: stops})
+		Themes = append(Themes, Theme{Name: name, Stops: custom[rawName]})
 		existing[name] = true
 	}
 }

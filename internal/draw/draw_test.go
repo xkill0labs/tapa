@@ -70,6 +70,12 @@ func TestModesAndRollingWaveOverlay(t *testing.T) {
 	}
 }
 
+func TestSanitizeText(t *testing.T) {
+	if got := SanitizeText("kb\x1b[31m\n\t ok "); got != "kb[31m ok" {
+		t.Fatalf("SanitizeText = %q, want %q", got, "kb[31m ok")
+	}
+}
+
 func TestRenderLineWidthsNeverExceedPane(t *testing.T) {
 	now := time.Now()
 	r := rhythm.New(16)

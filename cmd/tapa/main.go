@@ -76,7 +76,10 @@ func waitHit(ch <-chan time.Time, done <-chan struct{}) tea.Cmd {
 func waitErr(ch <-chan error, done <-chan struct{}) tea.Cmd {
 	return func() tea.Msg {
 		select {
-		case e := <-ch:
+		case e, ok := <-ch:
+			if !ok || e == nil {
+				return nil
+			}
 			return errMsg{e}
 		case <-done:
 			return nil
@@ -116,8 +119,11 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case errMsg:
+		if msg.err == nil {
+			return m, nil
+		}
 		// a keyboard died or a save failed: show it instead of going quiet
-		m.warn = msg.err.Error()
+		m.warn = draw.SanitizeText(msg.err.Error())
 		return m, waitErr(m.errs, m.done)
 
 	case hitMsg:

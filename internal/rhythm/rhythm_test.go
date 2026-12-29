@@ -55,10 +55,10 @@ func TestKPMFutureAndBoundaryTimestamps(t *testing.T) {
 	r.hits = []time.Time{
 		now.Add(-Window),                   // exactly at the cutoff: kept
 		now.Add(-Window - time.Nanosecond), // 1ns too old: dropped
-		now.Add(2 * time.Minute),           // future timestamp: kept, still counts
+		now.Add(2 * time.Minute),           // future timestamp: dropped, must not count
 	}
-	if got := r.KPM(now); got != 20 {
-		t.Fatalf("got %d kpm, want 20 (boundary + future hits kept, 1ns-old dropped)", got)
+	if got := r.KPM(now); got != 10 {
+		t.Fatalf("got %d kpm, want 10 (only the exact-boundary hit counts)", got)
 	}
 }
 
@@ -182,6 +182,26 @@ func TestFPSIndependentAnimation(t *testing.T) {
 	diff := math.Abs(r60.energy - r120.energy)
 	if diff > 0.02 {
 		t.Fatalf("energy diverged across fps: 60fps=%f 120fps=%f (diff=%f)", r60.energy, r120.energy, diff)
+	}
+	// bars and waveform must converge too, not just the energy scalar:
+	// every smoothing coefficient is time-based now, so 60fps and 120fps
+	// should land on the same curve.
+	maxDiff := func(a, b []float64) float64 {
+		m := 0.0
+		for i := range a {
+			if d := math.Abs(a[i] - b[i]); d > m {
+				m = d
+			}
+		}
+		return m
+	}
+	// 0.10 leaves room for discrete flow sampling and snap-to-zero thresholds,
+	// which still land on slightly different frames at different rates.
+	if d := maxDiff(r60.Bins, r120.Bins); d > 0.10 {
+		t.Fatalf("Bins diverged across fps by %v, want <= 0.10 (smoothing is still frame-dependent)", d)
+	}
+	if d := maxDiff(r60.Wave, r120.Wave); d > 0.05 {
+		t.Fatalf("Wave diverged across fps by %v, want <= 0.05", d)
 	}
 }
 

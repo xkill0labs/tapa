@@ -203,6 +203,12 @@ func (r *State) Tick(now time.Time) {
 	}
 	energyDecay := math.Pow(0.945, frames)
 	targetDecay := math.Pow(r.decay, frames)
+	// every per-frame coefficient below is expressed as retention at 60fps
+	// and raised to the elapsed frame count, so 30fps and 120fps land on
+	// the same curve instead of smoothing twice as hard at 120fps.
+	chase := 1 - math.Pow(0.75, frames)   // was: targets += (flow-targets)*0.25 per frame
+	gravityKeep := math.Pow(0.86, frames) // was: prev*0.86 + val*0.14 per frame
+	blendKeep := math.Pow(0.52, frames)   // was: prev*0.52 + val*0.48 per frame
 
 	r.phase += 0.055 * frames
 	r.energy *= energyDecay
@@ -219,16 +225,17 @@ func (r *State) Tick(now time.Time) {
 				0.25*math.Sin(r.phase*2.2-float64(i)*0.18)
 			flow := Clamp01(wave * env * r.energy)
 			if flow > r.targets[i] {
-				r.targets[i] += (flow - r.targets[i]) * 0.25
+				r.targets[i] += (flow - r.targets[i]) * chase
 			}
 		}
 
-		// cava-style integral + gravity smoothing: fast rise, cushioned falloff
+		// cava-style integral + gravity smoothing: fast rise, cushioned falloff.
+		// gravityKeep/blendKeep are the 60fps retentions scaled to dt (see above).
 		val := r.targets[i]
 		if val < r.prev[i] {
-			val = r.prev[i]*0.86 + val*0.14
+			val = r.prev[i]*gravityKeep + val*(1-gravityKeep)
 		}
-		r.Bins[i] = Clamp01(r.prev[i]*0.52 + val*0.48)
+		r.Bins[i] = Clamp01(r.prev[i]*blendKeep + val*(1-blendKeep))
 		r.prev[i] = r.Bins[i]
 
 		r.targets[i] *= targetDecay
@@ -275,7 +282,8 @@ func (r *State) prune(now time.Time) {
 	cutoff := now.Add(-Window)
 	keep := r.hits[:0]
 	for _, t := range r.hits {
-		if !t.Before(cutoff) {
+		// future timestamps (clock skew, synthetic inputs) never count
+		if !t.Before(cutoff) && !t.After(now) {
 			keep = append(keep, t)
 		}
 	}

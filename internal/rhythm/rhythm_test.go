@@ -124,37 +124,64 @@ func TestActiveTimeKPM(t *testing.T) {
 	base := time.Date(2026, 12, 29, 9, 0, 0, 0, time.UTC)
 	r := NewWithOptions(8, Options{ActiveThreshold: 2 * time.Second})
 
-	// zero active time initially.
+	// zero active time initially and after a single keypress.
 	if r.ActiveKPM() != 0 {
 		t.Fatalf("expected 0 ActiveKPM initially, got %d", r.ActiveKPM())
 	}
-
-	// burst 1: 6 taps spaced 500ms apart (2.5s active).
-	for i := 0; i < 6; i++ {
-		r.Tap(base.Add(time.Duration(i) * 500 * time.Millisecond))
+	r.Tap(base)
+	if r.ActiveKPM() != 0 {
+		t.Fatalf("expected 0 ActiveKPM for a single keypress, got %d", r.ActiveKPM())
 	}
+
+	// two keypresses 1s apart => 1 measured interval over 1s => exactly 60 kpm.
+	r.Tap(base.Add(1 * time.Second))
+	if got := r.ActiveKPM(); got != 60 {
+		t.Fatalf("ActiveKPM for 2 taps 1s apart = %d, want 60", got)
+	}
+
 	// long idle gap: 30s (excluded).
-	// burst 2: 5 taps spaced 500ms apart (2.0s active).
+	// burst 2: 5 taps spaced 500ms apart (2.0s active, 4 measured intervals).
 	burst2 := base.Add(33 * time.Second)
 	for i := 0; i < 5; i++ {
 		r.Tap(burst2.Add(time.Duration(i) * 500 * time.Millisecond))
 	}
 
-	if got := r.TotalHits(); got != 11 {
-		t.Fatalf("TotalHits = %d, want 11", got)
+	if got := r.TotalHits(); got != 7 {
+		t.Fatalf("TotalHits = %d, want 7", got)
 	}
-	wantActive := 4500 * time.Millisecond
+	wantActive := 3000 * time.Millisecond
 	if got := r.ActiveTime(); got != wantActive {
 		t.Fatalf("ActiveTime = %v, want %v", got, wantActive)
 	}
-	if got := r.ActiveKPM(); got <= 0 {
-		t.Fatalf("expected positive ActiveKPM, got %d", got)
+	// 5 measured intervals across 3.0s = 100 kpm.
+	if got := r.ActiveKPM(); got != 100 {
+		t.Fatalf("ActiveKPM = %d, want 100", got)
 	}
 
 	// out-of-order tap should not reduce activetime.
-	r.Tap(base.Add(1 * time.Second))
+	r.Tap(base.Add(500 * time.Millisecond))
 	if got := r.ActiveTime(); got < wantActive {
 		t.Fatalf("ActiveTime moved backwards: %v < %v", got, wantActive)
+	}
+}
+
+func TestFPSIndependentAnimation(t *testing.T) {
+	base := time.Date(2026, 12, 29, 9, 0, 0, 0, time.UTC)
+	r60 := New(8)
+	r120 := New(8)
+	r60.Tap(base)
+	r120.Tap(base)
+
+	// simulate 500ms at 60 fps and 120 fps.
+	for i := 1; i <= 30; i++ {
+		r60.Tick(base.Add(time.Duration(i) * (time.Second / 60)))
+	}
+	for i := 1; i <= 60; i++ {
+		r120.Tick(base.Add(time.Duration(i) * (time.Second / 120)))
+	}
+	diff := math.Abs(r60.energy - r120.energy)
+	if diff > 0.02 {
+		t.Fatalf("energy diverged across fps: 60fps=%f 120fps=%f (diff=%f)", r60.energy, r120.energy, diff)
 	}
 }
 

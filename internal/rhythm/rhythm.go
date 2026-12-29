@@ -37,12 +37,14 @@ type State struct {
 	Wave    []float64
 	targets []float64
 	prev    []float64
+	smooth  []float64
 	energy  float64
 	hits    []time.Time
 	peak    int
 	phase   float64
 
 	totalHits    int
+	activeHits   int
 	sessionStart time.Time
 	lastTap      time.Time
 	lastTick     time.Time
@@ -67,6 +69,7 @@ func NewWithOptions(n int, opts Options) *State {
 		Wave:            make([]float64, n),
 		targets:         make([]float64, n),
 		prev:            make([]float64, n),
+		smooth:          make([]float64, n),
 		decay:           DefaultDecay,
 		sensitivity:     DefaultSensitivity,
 		waveTau:         DefaultWaveTau,
@@ -137,6 +140,7 @@ func (r *State) Resize(n int) {
 	r.Wave = nextWave
 	r.targets = nextTargets
 	r.prev = nextPrev
+	r.smooth = make([]float64, n)
 }
 
 func (r *State) Tap(now time.Time) {
@@ -154,6 +158,7 @@ func (r *State) Tap(now time.Time) {
 		gap := now.Sub(r.lastTap)
 		if gap > 0 && gap <= r.activeThreshold {
 			r.activeTime += gap
+			r.activeHits++
 		}
 	}
 	r.lastTap = now
@@ -190,8 +195,17 @@ func (r *State) Tick(now time.Time) {
 		r.lastTick = now
 	}
 
-	r.phase += 0.055
-	r.energy *= 0.945
+	// scale frame-based constants to elapsed time relative to a 60 fps baseline
+	// so changing fps changes smoothness, not animation or decay speed.
+	frames := dt.Seconds() * 60.0
+	if frames < 0 {
+		frames = 0
+	}
+	energyDecay := math.Pow(0.945, frames)
+	targetDecay := math.Pow(r.decay, frames)
+
+	r.phase += 0.055 * frames
+	r.energy *= energyDecay
 
 	n := len(r.Bins)
 	for i := range r.Bins {
@@ -217,7 +231,7 @@ func (r *State) Tick(now time.Time) {
 		r.Bins[i] = Clamp01(r.prev[i]*0.52 + val*0.48)
 		r.prev[i] = r.Bins[i]
 
-		r.targets[i] *= r.decay
+		r.targets[i] *= targetDecay
 		if r.targets[i] < 0.004 {
 			r.targets[i] = 0
 		}
@@ -227,14 +241,16 @@ func (r *State) Tick(now time.Time) {
 		}
 	}
 
-	// smooth into a copy so left and right neighbours both come from the same frame
+	// reuse scratch buffer to avoid per-frame allocations during smoothing.
 	if n > 2 {
-		smooth := make([]float64, n)
-		copy(smooth, r.Bins)
-		for i := 1; i < n-1; i++ {
-			smooth[i] = Clamp01(r.Bins[i]*0.72 + (r.Bins[i-1]+r.Bins[i+1])*0.14)
+		if len(r.smooth) != n {
+			r.smooth = make([]float64, n)
 		}
-		copy(r.Bins, smooth)
+		copy(r.smooth, r.Bins)
+		for i := 1; i < n-1; i++ {
+			r.smooth[i] = Clamp01(r.Bins[i]*0.72 + (r.Bins[i-1]+r.Bins[i+1])*0.14)
+		}
+		copy(r.Bins, r.smooth)
 	}
 
 	// update rolling average waveform using exponential time-based smoothing.
@@ -300,17 +316,18 @@ func (r *State) ActiveTime() time.Duration {
 	return r.activeTime
 }
 
-// activekpm returns total counted keypresses per active typing minute.
-// it returns 0 when active time is zero.
+// activekpm returns measured active-burst keypresses per active typing minute.
+// only intervals within activethreshold count toward activehits and activetime,
+// so a single keypress yields 0 and two keypresses 1s apart yield 60 kpm.
 func (r *State) ActiveKPM() int {
-	if r.totalHits == 0 || r.activeTime <= 0 {
+	if r.activeHits == 0 || r.activeTime <= 0 {
 		return 0
 	}
 	minutes := r.activeTime.Minutes()
 	if minutes <= 0 || math.IsNaN(minutes) || math.IsInf(minutes, 0) {
 		return 0
 	}
-	val := math.Round(float64(r.totalHits) / minutes)
+	val := math.Round(float64(r.activeHits) / minutes)
 	if math.IsInf(val, 0) || math.IsNaN(val) || val > float64(math.MaxInt32) {
 		return math.MaxInt32
 	}
@@ -322,6 +339,7 @@ func (r *State) Reset() {
 	r.energy = 0
 	r.phase = 0
 	r.totalHits = 0
+	r.activeHits = 0
 	r.sessionStart = time.Time{}
 	r.lastTap = time.Time{}
 	r.lastTick = time.Time{}
@@ -330,6 +348,7 @@ func (r *State) Reset() {
 	clear(r.Wave)
 	clear(r.targets)
 	clear(r.prev)
+	clear(r.smooth)
 	clear(r.hits)
 	r.hits = r.hits[:0]
 }

@@ -128,12 +128,12 @@ your preferences live in `config.json` inside your XDG config directory (`$XDG_C
 ```
 
 - `wave_tau_ms`: exponential smoothing time constant (ms, `100`–`15000`, default `1200`) for the rolling waveform overlay.
-- `active_threshold_ms`: inactivity gap (ms, `200`–`30000`, default `2000`) that ends an active typing burst for active-time KPM (`total_hits / active_minutes`).
+- `active_threshold_ms`: inactivity gap (ms, `200`–`30000`, default `2000`) that ends an active typing burst. active-time kpm is `active_hits / active_minutes`: only keypress intervals inside a burst count towards both numbers, so a single lonely keypress is 0 and two keypresses one second apart are 60.
 - `decay`: bar falloff multiplier (`0.50`–`0.99`, default `0.92`).
 - `sensitivity`: tap amplitude multiplier (`0.2`–`5.0`, default `1.0`).
 - `fps`: frame rate (`10`–`120`, default `60`).
 
-if the config file is broken or can't be written, tapa warns you and starts fresh instead of crashing.
+if the config file is broken or can't be written, tapa warns you and starts fresh instead of crashing. the config dir and file are kept owner-only (`0700`/`0600`) even if the directory already existed, and custom theme names with control characters or more than 32 characters are rejected.
 
 ## a small linux caveat
 

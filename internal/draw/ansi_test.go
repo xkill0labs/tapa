@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"io"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 )
 
 type fakeTTY struct {
@@ -71,5 +73,45 @@ func TestQueryANSIColorMiss(t *testing.T) {
 	clearANSICache(43)
 	if _, _, _, ok := queryANSIColor(43); ok {
 		t.Fatal("cache miss reported ok, render path would do I/O or lie")
+	}
+}
+
+// flakyConn returns EAGAIN a couple of times then delivers the response,
+// like a real terminal whose reply takes a few ms to show up.
+type flakyConn struct {
+	resp    []byte
+	reads   int
+	written bytes.Buffer
+}
+
+func (f *flakyConn) Write(p []byte) (int, error) { return f.written.Write(p) }
+
+func (f *flakyConn) Read(p []byte) (int, error) {
+	f.reads++
+	if f.reads <= 2 {
+		return 0, syscall.EAGAIN
+	}
+	n := copy(p, f.resp)
+	f.resp = f.resp[n:]
+	return n, nil
+}
+
+func TestQueryOSC4PollWaitsForResponse(t *testing.T) {
+	conn := &flakyConn{resp: []byte("\x1b]4;6;rgb:00ab/cdef/1234\x07")}
+	r, g, b, ok := queryOSC4Poll(conn, 6, time.Second)
+	if !ok || r != 0x00 || g != 0xcd || b != 0x12 {
+		t.Fatalf("poll got (%02x,%02x,%02x,%v), want (00,cd,12,true)", r, g, b, ok)
+	}
+}
+
+func TestQueryOSC4PollTimesOutCleanly(t *testing.T) {
+	conn := &flakyConn{}
+	start := time.Now()
+	_, _, _, ok := queryOSC4Poll(conn, 6, 120*time.Millisecond)
+	if ok {
+		t.Fatal("silent terminal reported ok")
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("poll took %v, deadline was 120ms", elapsed)
 	}
 }

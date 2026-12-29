@@ -1,13 +1,17 @@
 package draw
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"regexp"
 	"strconv"
 	"sync"
+	"syscall"
 	"time"
+
+	"github.com/charmbracelet/x/term"
 )
 
 var (
@@ -74,8 +78,43 @@ func queryOSC4(conn io.ReadWriter, idx int) (uint8, uint8, uint8, bool) {
 	return parseOSC4(string(buf[:n]))
 }
 
+// queryosc4poll writes the query then polls a nonblocking conn until a
+// parseable response arrives or the deadline passes.
+func queryOSC4Poll(conn io.ReadWriter, idx int, timeout time.Duration) (uint8, uint8, uint8, bool) {
+	if _, err := fmt.Fprintf(conn, "\x1b]4;%d;?\x07", idx); err != nil {
+		return 0, 0, 0, false
+	}
+	deadline := time.Now().Add(timeout)
+	var buf []byte
+	chunk := make([]byte, 128)
+	for time.Now().Before(deadline) {
+		n, err := conn.Read(chunk)
+		if n > 0 {
+			buf = append(buf, chunk[:n]...)
+			if r, g, b, ok := parseOSC4(string(buf)); ok {
+				return r, g, b, true
+			}
+		}
+		if err != nil && !errors.Is(err, syscall.EAGAIN) && !errors.Is(err, os.ErrDeadlineExceeded) && n == 0 {
+			return 0, 0, 0, false
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if r, g, b, ok := parseOSC4(string(buf)); ok {
+		return r, g, b, true
+	}
+	// drain anything that showed up late so reply bytes do not leak into
+	// the shell prompt or the TUI input queue afterwards
+	_, _ = conn.Read(chunk)
+	return 0, 0, 0, false
+}
+
 // readosc4 queries /dev/tty for slot idx, waiting briefly for rgb:rrrr/gggg/bbbb.
 // only called from PrewarmANSIColors, before the TUI takes over the terminal.
+// the tty goes into raw mode for the query: in cooked mode the terminal's
+// reply gets echoed to the screen as ^[]4;... garbage and reads block until
+// newline, which is how responses used to end up splattered across the
+// prompt. raw mode disables echo and lets reads return immediately.
 func readOSC4(idx int) (uint8, uint8, uint8, bool) {
 	tty, err := openOSC4TTY()
 	if err != nil {
@@ -84,12 +123,18 @@ func readOSC4(idx int) (uint8, uint8, uint8, bool) {
 	if closer, ok := tty.(io.Closer); ok {
 		defer func() { _ = closer.Close() }()
 	}
-	if dl, ok := tty.(interface{ SetReadDeadline(time.Time) error }); ok {
-		if err := dl.SetReadDeadline(time.Now().Add(60 * time.Millisecond)); err != nil {
-			return 0, 0, 0, false
-		}
+	f, isFile := tty.(*os.File)
+	if !isFile {
+		return queryOSC4(tty, idx)
 	}
-	return queryOSC4(tty, idx)
+	if oldState, rerr := term.MakeRaw(f.Fd()); rerr == nil {
+		defer func() { _ = term.Restore(f.Fd(), oldState) }()
+	}
+	if cerr := syscall.SetNonblock(int(f.Fd()), true); cerr != nil {
+		return queryOSC4(tty, idx)
+	}
+	defer func() { _ = syscall.SetNonblock(int(f.Fd()), false) }()
+	return queryOSC4Poll(f, idx, 75*time.Millisecond)
 }
 
 // parseosc4 extracts 8-bit rgb channels from an osc 4 terminal response.

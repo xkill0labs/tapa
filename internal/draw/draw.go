@@ -18,13 +18,13 @@ const (
 
 var barGlyphs = []rune{' ', '▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'}
 
-// Theme holds a 5-stop vertical gradient from bottom row to top row.
+// theme holds a 5-stop vertical gradient from bottom row to top row.
 type Theme struct {
 	Name  string
 	Stops [5]string
 }
 
-// Themes contains all 20 built-in color palettes, tuned for smooth luminance ramps.
+// themes contains all 20 built-in color palettes, tuned for smooth luminance ramps.
 var Themes = []Theme{
 	{"ansi", [5]string{"", "", "", "", ""}},
 	{"monochrome", [5]string{"#8a8a8a", "#a3a3a3", "#bdbdbd", "#d6d6d6", "#efefef"}},
@@ -48,7 +48,7 @@ var Themes = []Theme{
 	{"sunset", [5]string{"#b56576", "#cc6f73", "#e56b6f", "#ea8c7d", "#eaac8b"}},
 }
 
-// ThemeNames returns the names of all built-in themes.
+// themenames returns the names of all built-in themes.
 func ThemeNames() []string {
 	names := make([]string, len(Themes))
 	for i, th := range Themes {
@@ -57,8 +57,67 @@ func ThemeNames() []string {
 	return names
 }
 
-// Render draws the shaded cava bars and optional centered status footer.
+// modes lists all supported visualization modes.
+var Modes = []string{"bars", "waveform", "mirrored"}
+
+// options controls v0.4.0 rendering features while keeping defaults minimal.
+type Options struct {
+	Mode          string
+	ShowWave      bool
+	ShowActiveKPM bool
+}
+
+// registercustomthemes appends validated custom themes to themes, skipping
+// names that collide with existing themes.
+func RegisterCustomThemes(custom map[string][5]string) {
+	if len(custom) == 0 {
+		return
+	}
+	existing := make(map[string]bool, len(Themes))
+	for _, th := range Themes {
+		existing[th.Name] = true
+	}
+	for name, stops := range custom {
+		if existing[name] {
+			continue
+		}
+		Themes = append(Themes, Theme{Name: name, Stops: stops})
+		existing[name] = true
+	}
+}
+
+// truncatewidth truncates s so its terminal display-cell width does not exceed maxw.
+func TruncateWidth(s string, maxW int) string {
+	if maxW <= 0 {
+		return ""
+	}
+	if lipgloss.Width(s) <= maxW {
+		return s
+	}
+	var b strings.Builder
+	w := 0
+	for _, r := range s {
+		rw := lipgloss.Width(string(r))
+		if w+rw > maxW {
+			break
+		}
+		b.WriteRune(r)
+		w += rw
+	}
+	return b.String()
+}
+
+// render draws the shaded cava bars and optional centered status footer.
 func Render(r *rhythm.State, now time.Time, w, h int, themeIdx, colorIdx int, minimal bool) string {
+	return RenderWithOptions(r, now, w, h, themeIdx, colorIdx, minimal, Options{
+		Mode:          "bars",
+		ShowWave:      false,
+		ShowActiveKPM: false,
+	})
+}
+
+// renderwithoptions renders the visualizer using the requested mode and overlay options.
+func RenderWithOptions(r *rhythm.State, now time.Time, w, h int, themeIdx, colorIdx int, minimal bool, opts Options) string {
 	if w <= 0 || h <= 0 {
 		return ""
 	}
@@ -73,14 +132,93 @@ func Render(r *rhythm.State, now time.Time, w, h int, themeIdx, colorIdx int, mi
 	safeIdx := ((themeIdx % n) + n) % n
 	th := Themes[safeIdx]
 	styles := makeRowStyles(th, colorIdx, waveH)
-	rows := Bars(r.Bins, w, waveH)
+
+	var rows []string
+	switch opts.Mode {
+	case "waveform":
+		rows = Waveform(r.Wave, w, waveH)
+		if allZero(r.Wave) {
+			rows = Waveform(r.Bins, w, waveH)
+		}
+	case "mirrored":
+		rows = MirroredBars(r.Bins, w, waveH)
+	default:
+		rows = Bars(r.Bins, w, waveH)
+	}
+
+	// build high-resolution braille rolling-average waveform overlay for classic bars mode.
+	var waveBraille [][]rune
+	var waveStyle lipgloss.Style
+	showOverlay := opts.ShowWave && opts.Mode != "waveform" && opts.Mode != "mirrored" && waveH >= 2 && len(r.Wave) > 0
+	if showOverlay {
+		var dotBits = [2][4]rune{
+			{0x01, 0x02, 0x04, 0x40},
+			{0x08, 0x10, 0x20, 0x80},
+		}
+		subW := w * 2
+		subH := waveH * 4
+		waveBraille = make([][]rune, waveH)
+		for y := range waveBraille {
+			waveBraille[y] = make([]rune, w)
+		}
+		setDot := func(sx, sy int) {
+			if sx < 0 || sx >= subW || sy < 0 || sy >= subH {
+				return
+			}
+			waveBraille[sy/4][sx/2] |= dotBits[sx%2][sy%4]
+		}
+		prevY := -1
+		for sx := 0; sx < subW; sx++ {
+			val := sampleSmooth(r.Wave, sx, subW)
+			if val <= 0.008 {
+				prevY = -1
+				continue
+			}
+			sy := subH - 1 - int(math.Round(val*float64(subH-1)))
+			if sy < 0 {
+				sy = 0
+			}
+			if sy >= subH {
+				sy = subH - 1
+			}
+			setDot(sx, sy)
+			if prevY >= 0 && prevY != sy {
+				lo, hi := min(prevY, sy), max(prevY, sy)
+				for ry := lo; ry <= hi; ry++ {
+					setDot(sx, ry)
+				}
+			}
+			prevY = sy
+		}
+		if th.Name == "ansi" {
+			waveStyle = lipgloss.NewStyle().Faint(true).Foreground(lipgloss.ANSIColor(colorIdx + 8))
+		} else {
+			waveStyle = lipgloss.NewStyle().Foreground(lipgloss.Color(th.Stops[len(th.Stops)-1])).Faint(true)
+		}
+	}
 
 	var b strings.Builder
 	for y, line := range rows {
 		if y > 0 {
 			b.WriteByte('\n')
 		}
-		b.WriteString(styles[y].Render(line))
+		if pad := w - lipgloss.Width(line); pad > 0 {
+			line += strings.Repeat(" ", pad)
+		}
+		if !showOverlay {
+			b.WriteString(styles[y].Render(line))
+			continue
+		}
+		runes := []rune(line)
+		var rowBuf strings.Builder
+		for x, ch := range runes {
+			if y < len(waveBraille) && x < len(waveBraille[y]) && waveBraille[y][x] != 0 && ch == ' ' {
+				rowBuf.WriteString(waveStyle.Render(string(0x2800 + waveBraille[y][x])))
+			} else {
+				rowBuf.WriteString(styles[y].Render(string(ch)))
+			}
+		}
+		b.WriteString(rowBuf.String())
 	}
 
 	if showStatus {
@@ -93,18 +231,35 @@ func Render(r *rhythm.State, now time.Time, w, h int, themeIdx, colorIdx int, mi
 			accent = accent.Foreground(lipgloss.Color(th.Stops[len(th.Stops)-1]))
 			label = label.Foreground(lipgloss.Color(th.Stops[2]))
 		}
-		plain := fmt.Sprintf("%3d kpm   peak %d   %s", r.KPM(now), r.Peak(), th.Name)
+		kpm := r.KPM(now)
+		peak := r.Peak()
+		plain := fmt.Sprintf("%3d kpm   peak %d   %s", kpm, peak, th.Name)
+		if opts.ShowActiveKPM {
+			plain = fmt.Sprintf("%3d kpm   act %d   peak %d   %s", kpm, r.ActiveKPM(), peak, th.Name)
+		}
 		var status string
-		if len(plain) > w {
-			status = label.Render(plain[:w])
+		if lipgloss.Width(plain) > w {
+			status = label.Render(TruncateWidth(plain, w))
 		} else {
-			status = fmt.Sprintf("%s %s   %s %s   %s",
-				accent.Render(fmt.Sprintf("%3d", r.KPM(now))),
-				label.Render("kpm"),
-				label.Render("peak"),
-				accent.Render(fmt.Sprintf("%d", r.Peak())),
-				label.Render(th.Name),
-			)
+			if opts.ShowActiveKPM {
+				status = fmt.Sprintf("%s %s   %s %s   %s %s   %s",
+					accent.Render(fmt.Sprintf("%3d", kpm)),
+					label.Render("kpm"),
+					label.Render("act"),
+					accent.Render(fmt.Sprintf("%d", r.ActiveKPM())),
+					label.Render("peak"),
+					accent.Render(fmt.Sprintf("%d", peak)),
+					label.Render(th.Name),
+				)
+			} else {
+				status = fmt.Sprintf("%s %s   %s %s   %s",
+					accent.Render(fmt.Sprintf("%3d", kpm)),
+					label.Render("kpm"),
+					label.Render("peak"),
+					accent.Render(fmt.Sprintf("%d", peak)),
+					label.Render(th.Name),
+				)
+			}
 			status = lipgloss.NewStyle().Width(w).Align(lipgloss.Center).Render(status)
 		}
 		b.WriteString("\n\n")
@@ -113,12 +268,209 @@ func Render(r *rhythm.State, now time.Time, w, h int, themeIdx, colorIdx int, mi
 	return b.String()
 }
 
+// allzero reports whether every bin is effectively silent.
+func allZero(vals []float64) bool {
+	for _, v := range vals {
+		if v > 0.001 {
+			return false
+		}
+	}
+	return true
+}
+
+// waveform renders a high-resolution oscilloscope-style curve using unicode
+// braille patterns (2x4 sub-pixels per terminal cell).
+func Waveform(bins []float64, w, h int) []string {
+	if w <= 0 || h <= 0 {
+		return nil
+	}
+	subW := w * 2
+	subH := h * 4
+
+	// braille dot bit layout:
+	//   col 0: row 0=0x01, row 1=0x02, row 2=0x04, row 3=0x40
+	//   col 1: row 0=0x08, row 1=0x10, row 2=0x20, row 3=0x80
+	var dotBits = [2][4]rune{
+		{0x01, 0x02, 0x04, 0x40},
+		{0x08, 0x10, 0x20, 0x80},
+	}
+
+	cells := make([][]rune, h)
+	for y := range cells {
+		cells[y] = make([]rune, w)
+	}
+
+	setDot := func(sx, sy int) {
+		if sx < 0 || sx >= subW || sy < 0 || sy >= subH {
+			return
+		}
+		cells[sy/4][sx/2] |= dotBits[sx%2][sy%4]
+	}
+
+	// sample smoothly and fill downward with a solid top crest and a
+	// vertically shaded/stippled gradient so the graph has real depth.
+	for sx := 0; sx < subW; sx++ {
+		val := sampleSmooth(bins, sx, subW)
+		if val <= 0.004 {
+			continue
+		}
+		sy := subH - 1 - int(math.Round(val*float64(subH-1)))
+		if sy < 0 {
+			sy = 0
+		}
+		if sy >= subH {
+			sy = subH - 1
+		}
+		span := float64(max(1, subH-1-sy))
+		for ry := sy; ry < subH; ry++ {
+			depth := float64(ry-sy) / span // 0 at crest, 1 at bottom
+			switch {
+			case ry-sy <= 1:
+				// solid bright crest along the top edge.
+				setDot(sx, ry)
+			case depth < 0.35:
+				// dense shading right beneath the crest.
+				if (sx+ry)%2 == 0 || (sx%3 != 0) {
+					setDot(sx, ry)
+				}
+			case depth < 0.70:
+				// medium checkerboard dither.
+				if (sx+ry)%2 == 0 {
+					setDot(sx, ry)
+				}
+			default:
+				// light stipple near the baseline.
+				if sx%2 == 0 && ry%2 == 0 {
+					setDot(sx, ry)
+				}
+			}
+		}
+	}
+
+	lines := make([]string, h)
+	for y := range cells {
+		var b strings.Builder
+		for x := 0; x < w; x++ {
+			if cells[y][x] == 0 {
+				b.WriteByte(' ')
+			} else {
+				b.WriteRune(0x2800 + cells[y][x])
+			}
+		}
+		lines[y] = b.String()
+	}
+	return lines
+}
+
+// samplesmooth linearly interpolates across bins for smooth high-res curves.
+func sampleSmooth(bins []float64, i, total int) float64 {
+	if len(bins) == 0 || total <= 0 {
+		return 0
+	}
+	if len(bins) == 1 || total == 1 {
+		return rhythm.Clamp01(bins[0])
+	}
+	pos := float64(i) / float64(total-1) * float64(len(bins)-1)
+	lo := int(math.Floor(pos))
+	hi := lo + 1
+	if hi >= len(bins) {
+		return rhythm.Clamp01(bins[len(bins)-1])
+	}
+	t := pos - float64(lo)
+	return rhythm.Clamp01(bins[lo]*(1-t) + bins[hi]*t)
+}
+
+// mirroredbars renders symmetrical cava-style bars expanding smoothly above
+// and below the vertical center using eighth blocks on top and half/full blocks
+// on the bottom.
+func MirroredBars(bins []float64, w, h int) []string {
+	if w <= 0 || h <= 0 {
+		return nil
+	}
+	if h == 1 {
+		return Bars(bins, w, 1)
+	}
+
+	levels := len(barGlyphs) - 1
+	bw := barWidth
+	numBars := (w + barSpacing) / barStride
+	if w < barWidth {
+		bw = w
+		numBars = 1
+	} else if numBars < 1 {
+		numBars = 1
+	}
+
+	topH := h / 2
+	botH := h - topH
+
+	rows := make([]strings.Builder, h)
+	for i := 0; i < numBars; i++ {
+		if i > 0 {
+			for y := 0; y < h; y++ {
+				rows[y].WriteByte(' ')
+			}
+		}
+		amp := sampleSmooth(bins, i, numBars)
+
+		// top half: grows upward from the center line using ▁▂▃▄▅▆▇█.
+		topTotal := amp * float64(topH*levels)
+		for y := 0; y < topH; y++ {
+			rowFromBottom := topH - 1 - y
+			rem := topTotal - float64(rowFromBottom*levels)
+			var g rune
+			switch {
+			case rem >= float64(levels):
+				g = barGlyphs[levels]
+			case rem > 0:
+				g = barGlyphs[int(math.Round(rem))]
+			default:
+				g = ' '
+			}
+			for k := 0; k < bw; k++ {
+				rows[y].WriteRune(g)
+			}
+		}
+
+		// bottom half: grows downward from the center line using ▔ / ▀ / █.
+		botTotal := amp * float64(botH*levels)
+		for y := 0; y < botH; y++ {
+			rem := botTotal - float64(y*levels)
+			var g rune
+			switch {
+			case rem >= float64(levels)*0.85:
+				g = '█'
+			case rem >= float64(levels)*0.35:
+				g = '▀'
+			case rem > 0:
+				g = '▔'
+			default:
+				g = ' '
+			}
+			for k := 0; k < bw; k++ {
+				rows[topH+y].WriteRune(g)
+			}
+		}
+	}
+
+	lines := make([]string, h)
+	for y := 0; y < h; y++ {
+		lines[y] = rows[y].String()
+	}
+	return lines
+}
+
 func makeRowStyles(th Theme, colorIdx, h int) []lipgloss.Style {
 	out := make([]lipgloss.Style, h)
 	for y := 0; y < h; y++ {
 		ratio := float64(h-1-y) / math.Max(1.0, float64(h-1))
 		if th.Name == "ansi" {
-			out[y] = lipgloss.NewStyle().Foreground(lipgloss.ANSIColor(colorIdx))
+			if r, g, b, ok := queryANSIColor(colorIdx); ok {
+				ramp := buildRampFromRGB(r, g, b)
+				out[y] = lipgloss.NewStyle().Foreground(lipgloss.Color(lerpTheme(ramp, ratio)))
+			} else {
+				out[y] = lipgloss.NewStyle().Foreground(lipgloss.ANSIColor(colorIdx))
+			}
 			continue
 		}
 		out[y] = lipgloss.NewStyle().Foreground(lipgloss.Color(lerpTheme(th.Stops, ratio)))
@@ -165,7 +517,7 @@ func parseHex(s string) (uint8, uint8, uint8) {
 	return r, g, b
 }
 
-// Bars auto-fits cava-style spaced block bars into w columns and h rows.
+// bars auto-fits cava-style spaced block bars into w columns and h rows.
 func Bars(bins []float64, w, h int) []string {
 	levels := len(barGlyphs) - 1
 	bw := barWidth

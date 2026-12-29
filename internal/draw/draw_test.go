@@ -31,6 +31,45 @@ func TestRenderBoundsAndThemes(t *testing.T) {
 	}
 }
 
+func TestTruncateWidthUnicode(t *testing.T) {
+	s := "hi 世界 🎉 ok"
+	got := TruncateWidth(s, 7)
+	if w := lipgloss.Width(got); w > 7 {
+		t.Fatalf("TruncateWidth(%q, 7) width = %d, want <= 7 (%q)", s, w, got)
+	}
+	if TruncateWidth(s, 0) != "" {
+		t.Fatal("expected empty string for maxW=0")
+	}
+}
+
+func TestModesAndRollingWaveOverlay(t *testing.T) {
+	now := time.Now()
+	r := rhythm.New(20)
+	r.Tap(now)
+	for i := 0; i < 8; i++ {
+		r.Tick(now.Add(time.Duration(i) * 16 * time.Millisecond))
+	}
+	for _, mode := range Modes {
+		for _, showWave := range []bool{false, true} {
+			for _, showAct := range []bool{false, true} {
+				out := RenderWithOptions(r, now, 40, 10, 2, 6, false, Options{
+					Mode:          mode,
+					ShowWave:      showWave,
+					ShowActiveKPM: showAct,
+				})
+				if out == "" {
+					t.Fatalf("empty output for mode=%s showWave=%v showAct=%v", mode, showWave, showAct)
+				}
+			}
+		}
+	}
+	// tiny dimensions should never panic in any mode.
+	for _, mode := range Modes {
+		_ = RenderWithOptions(r, now, 1, 1, 0, 6, false, Options{Mode: mode, ShowWave: true, ShowActiveKPM: true})
+		_ = RenderWithOptions(r, now, 2, 2, 0, 6, false, Options{Mode: mode, ShowWave: true, ShowActiveKPM: true})
+	}
+}
+
 func TestRenderLineWidthsNeverExceedPane(t *testing.T) {
 	now := time.Now()
 	r := rhythm.New(16)

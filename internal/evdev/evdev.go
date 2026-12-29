@@ -18,7 +18,11 @@ import (
 const EventSize = 24
 
 const (
+	evSyn    = 0x00
 	evKey    = 0x01
+	evRel    = 0x02
+	relX     = 0x00
+	relY     = 0x01
 	keyMax   = 0x2ff
 	keyEsc   = 1
 	keyEnter = 28
@@ -26,13 +30,13 @@ const (
 	keySpace = 57
 )
 
-// Open opens the specified device, or every detected keyboard when path is "".
+// open opens the specified device, or every detected keyboard when path is "".
 //
-// Device names lie (gaming mice ship macro keyboards, power buttons call
-// themselves keyboards), so every candidate is checked with EVIOCGBIT before
-// it is trusted. Some of those checks will fail, and that is fine: failures
+// device names lie (gaming mice ship macro keyboards, power buttons call
+// themselves keyboards), so every candidate is checked with eviocgbit before
+// it is trusted. some of those checks will fail, and that is fine: failures
 // are returned as warnings when at least one device opened, and joined into
-// the returned error when none did. Nothing gets skipped quietly anymore.
+// the returned error when none did. nothing gets skipped quietly anymore.
 func Open(path string) (files []*os.File, opened []string, warnings []error, err error) {
 	var paths []string
 	if path != "" {
@@ -66,20 +70,73 @@ func Open(path string) (files []*os.File, opened []string, warnings []error, err
 		opened = append(opened, p)
 	}
 	if len(files) == 0 {
-		return nil, nil, failures, fmt.Errorf("open %s: %w (add yourself with: sudo usermod -aG input $USER, or run with --demo)", paths[0], errors.Join(failures...))
+		return nil, nil, failures, fmt.Errorf("open keyboard device(s): %w (check session/udev permissions or run with --demo)", errors.Join(failures...))
 	}
 	return files, opened, failures, nil
 }
 
-// FindKeyboards discovers deduplicated keyboard device paths, then keeps only
-// the ones that actually report keyboard keys via EVIOCGBIT. The by-path and
-// by-id globs plus sysfs names are just candidate generators at this point.
-func FindKeyboards() ([]string, error) {
+// deviceinfo describes a candidate input device for diagnostics (--list-devices).
+type DeviceInfo struct {
+	Name       string
+	Path       string
+	RealPath   string
+	Accessible bool
+	Usable     bool
+	Reason     string
+}
+
+// listdevices inspects candidate keyboard devices and returns diagnostic info
+// without exposing key identities or typed content.
+func ListDevices() []DeviceInfo {
+	candidates := discoverCandidates()
+	infos := make([]DeviceInfo, 0, len(candidates))
+	for _, p := range candidates {
+		real, err := filepath.EvalSymlinks(p)
+		if err != nil {
+			real = p
+		}
+		info := DeviceInfo{
+			Path:     p,
+			RealPath: real,
+			Name:     readDeviceName(real),
+		}
+		f, err := os.Open(p)
+		if err != nil {
+			info.Reason = err.Error()
+			infos = append(infos, info)
+			continue
+		}
+		info.Accessible = true
+		ok, cerr := isKeyboardFile(f)
+		_ = f.Close()
+		if cerr != nil {
+			info.Reason = fmt.Sprintf("capability check failed: %v", cerr)
+		} else if !ok {
+			info.Reason = "not a keyboard (missing EV_KEY letter/enter capabilities)"
+		} else {
+			info.Usable = true
+		}
+		infos = append(infos, info)
+	}
+	return infos
+}
+
+// readdevicename reads the human-readable device name from sysfs if available.
+func readDeviceName(devPath string) string {
+	base := filepath.Base(devPath)
+	b, err := os.ReadFile(filepath.Join("/sys/class/input", base, "device", "name"))
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(b))
+}
+
+// discovercandidates gathers symlink-deduplicated keyboard paths from by-path, by-id, and sysfs.
+func discoverCandidates() []string {
 	seen := make(map[string]bool)
 	var candidates []string
 
 	add := func(p string) {
-		// resolve symlinks so pci-* and usb-* aliases don't open the same eventN twice
 		real, err := filepath.EvalSymlinks(p)
 		if err != nil {
 			real = p
@@ -91,8 +148,6 @@ func FindKeyboards() ([]string, error) {
 		candidates = append(candidates, p)
 	}
 
-	// listen to every *-event-kbd device so a gaming mouse macro interface
-	// can't steal focus from the real keyboard
 	for _, pattern := range []string{
 		"/dev/input/by-path/*-event-kbd",
 		"/dev/input/by-id/*-event-kbd",
@@ -105,27 +160,38 @@ func FindKeyboards() ([]string, error) {
 			}
 		}
 	}
-	if len(candidates) == 0 {
-		// last resort: scan event* names via sysfs, then confirm with EVIOCGBIT below
-		sysPaths, err := filepath.Glob("/sys/class/input/event*/device/name")
+	addSysfsCandidates(add)
+	return candidates
+}
+
+// addsysfscandidates scans /sys/class/input event names as a fallback candidate source.
+func addSysfsCandidates(add func(string)) {
+	sysPaths, err := filepath.Glob("/sys/class/input/event*/device/name")
+	if err != nil {
+		return
+	}
+	sort.Strings(sysPaths)
+	for _, p := range sysPaths {
+		b, err := os.ReadFile(p)
 		if err != nil {
-			return nil, fmt.Errorf("scan input devices: %w", err)
+			continue
 		}
-		sort.Strings(sysPaths)
-		for _, p := range sysPaths {
-			b, err := os.ReadFile(p)
-			if err != nil {
-				continue
-			}
-			name := strings.ToLower(strings.TrimSpace(string(b)))
-			if strings.Contains(name, "keyboard") || strings.Contains(name, "at translated") {
-				parts := strings.Split(p, string(os.PathSeparator))
-				if len(parts) >= 5 {
-					add("/dev/input/" + parts[4])
-				}
+		name := strings.ToLower(strings.TrimSpace(string(b)))
+		if strings.Contains(name, "keyboard") || strings.Contains(name, "at translated") {
+			parts := strings.Split(p, string(os.PathSeparator))
+			if len(parts) >= 5 {
+				add("/dev/input/" + parts[4])
 			}
 		}
 	}
+}
+
+// findkeyboards discovers deduplicated keyboard device paths, then keeps only
+// the ones that actually report keyboard keys via eviocgbit. if preferred
+// by-path/by-id candidates exist but all fail validation, it falls back to
+// sysfs name discovery.
+func FindKeyboards() ([]string, error) {
+	candidates := discoverCandidates()
 	if len(candidates) == 0 {
 		return nil, fmt.Errorf("no keyboard found under /dev/input (pass --device /dev/input/eventX or --demo)")
 	}
@@ -133,7 +199,7 @@ func FindKeyboards() ([]string, error) {
 	kept, capErrs := filterKeyboards(candidates, capablePath)
 	if len(kept) == 0 {
 		if len(capErrs) > 0 {
-			return nil, fmt.Errorf("found %d candidate device(s) but none passed the keyboard capability check, first failure: %v (are you in the input group? otherwise pass --device /dev/input/eventX or --demo)", len(candidates), capErrs[0])
+			return nil, fmt.Errorf("found %d candidate device(s) but none passed the keyboard capability check, first failure: %v (check session/udev permissions or pass --device /dev/input/eventX or --demo)", len(candidates), capErrs[0])
 		}
 		return nil, fmt.Errorf("found %d candidate device(s) but none report keyboard keys via EVIOCGBIT (pass --device /dev/input/eventX or --demo)", len(candidates))
 	}
@@ -149,7 +215,7 @@ func capablePath(path string) (bool, error) {
 	return isKeyboardFile(f)
 }
 
-// filterKeyboards keeps the paths capable() approves, in order. Capability
+// filterkeyboards keeps the paths capable() approves, in order. capability
 // errors are collected rather than swallowed so callers can show them.
 func filterKeyboards(paths []string, capable func(string) (bool, error)) ([]string, []error) {
 	var kept []string
@@ -172,14 +238,29 @@ func isKeyboardFile(f *os.File) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return looksLikeKeyboard(bits), nil
+	if !looksLikeKeyboard(bits) {
+		return false, nil
+	}
+	// reject mice / gaming mice that expose a macro keyboard interface
+	// while also reporting relative pointer axes (rel_x / rel_y).
+	if relBits, rerr := evBits(f, evRel, 16); rerr == nil {
+		if hasBit(relBits, relX) && hasBit(relBits, relY) {
+			return false, nil
+		}
+	}
+	return true, nil
 }
 
-// keyboardBits asks the kernel which EV_KEY codes this device reports.
+// keyboardbits asks the kernel which ev_key codes this device reports.
 func keyboardBits(f *os.File) ([]byte, error) {
-	bits := make([]byte, keyMax/8+1)
-	// EVIOCGBIT(EV_KEY): _IOC(_IOC_READ, 'E', 0x20+EV_KEY, len(bits))
-	req := uintptr(2<<30 | len(bits)<<16 | 'E'<<8 | (0x20 + evKey))
+	return evBits(f, evKey, keyMax/8+1)
+}
+
+// evbits queries the kernel for the bitmask of supported codes for evtype.
+func evBits(f *os.File, evType int, size int) ([]byte, error) {
+	bits := make([]byte, size)
+	// eviocgbit(evtype): _ioc(_ioc_read, 'e', 0x20+evtype, len(bits))
+	req := uintptr(2<<30 | len(bits)<<16 | 'E'<<8 | (0x20 + evType))
 	_, _, errno := syscall.Syscall(syscall.SYS_IOCTL, f.Fd(), req, uintptr(unsafe.Pointer(&bits[0])))
 	if errno != 0 {
 		return nil, errno
@@ -194,13 +275,13 @@ func hasBit(bits []byte, code int) bool {
 	return bits[code/8]>>(uint(code)%8)&1 == 1
 }
 
-// looksLikeKeyboard decides from the EV_KEY bitmask alone. A device needs
+// lookslikekeyboard decides from the ev_key bitmask alone. a device needs
 // real letter/enter keys, not just a couple of buttons calling themselves one.
 func looksLikeKeyboard(bits []byte) bool {
 	return hasBit(bits, keyA) && hasBit(bits, keyEnter)
 }
 
-// ParseEvent checks only EV_KEY (1) press (1).
+// parseevent checks only ev_key (1) press (1).
 // tapa skips buf[18:20] completely so it never reads what key you pressed.
 func ParseEvent(buf []byte) bool {
 	if len(buf) != EventSize {
@@ -211,17 +292,21 @@ func ParseEvent(buf []byte) bool {
 	return evType == 1 && evVal == 1
 }
 
-// Read streams key-press timestamps from f until done is closed or the device
-// dies. Delivery blocks when the channel is full instead of dropping events:
-// a human typist cannot outrun the TUI loop for long, and backpressure into
-// the kernel buffer beats silently losing keystrokes. Terminal failures are
-// reported on errs (once) before Read returns, so a yanked keyboard at least
+// read streams key-press timestamps from f until done is closed or the device
+// dies. delivery blocks when the channel is full instead of dropping events:
+// a human typist cannot outrun the tui loop for long, and backpressure into
+// the kernel buffer beats silently losing keystrokes. terminal failures are
+// reported on errs (once) before read returns, so a yanked keyboard at least
 // says so instead of just going quiet.
 func Read(name string, f io.Reader, ch chan<- time.Time, done <-chan struct{}, errs chan<- error) {
 	buf := make([]byte, EventSize)
 	for {
-		// ReadFull preserves partial records instead of silently dropping them
+		// readfull preserves partial records instead of silently dropping them
 		if _, err := io.ReadFull(f, buf); err != nil {
+			clear(buf)
+			if errors.Is(err, syscall.EINTR) {
+				continue
+			}
 			select {
 			case <-done:
 				return
@@ -239,7 +324,11 @@ func Read(name string, f io.Reader, ch chan<- time.Time, done <-chan struct{}, e
 			}
 			return
 		}
-		if !ParseEvent(buf) {
+		isPress := ParseEvent(buf)
+		// immediately clear the event buffer so keycode bytes (buf[18:20])
+		// do not remain in memory longer than necessary.
+		clear(buf)
+		if !isPress {
 			continue
 		}
 		// block, don't drop. losing a keystroke silently is worse than

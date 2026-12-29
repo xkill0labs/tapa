@@ -76,6 +76,86 @@ func TestReset(t *testing.T) {
 	if r.Peak() != 0 || len(r.hits) != 0 {
 		t.Fatalf("got peak=%d hits=%d after reset, want 0/0", r.Peak(), len(r.hits))
 	}
+	if r.TotalHits() != 0 || r.ActiveTime() != 0 || r.ActiveKPM() != 0 {
+		t.Fatalf("expected all session stats to reset, got total=%d active=%v kpm=%d", r.TotalHits(), r.ActiveTime(), r.ActiveKPM())
+	}
+}
+
+func TestRollingWaveformDecayAndResponse(t *testing.T) {
+	base := time.Date(2026, 12, 29, 9, 0, 0, 0, time.UTC)
+	fast := NewWithOptions(12, Options{WaveTau: 200 * time.Millisecond})
+	slow := NewWithOptions(12, Options{WaveTau: 3000 * time.Millisecond})
+
+	fast.Tap(base)
+	slow.Tap(base)
+	for i := 1; i <= 10; i++ {
+		now := base.Add(time.Duration(i) * 16 * time.Millisecond)
+		fast.Tick(now)
+		slow.Tick(now)
+	}
+	var fastSum, slowSum float64
+	for i := range fast.Wave {
+		fastSum += fast.Wave[i]
+		slowSum += slow.Wave[i]
+	}
+	if fastSum <= slowSum {
+		t.Fatalf("expected faster WaveTau to respond quicker: fast=%f slow=%f", fastSum, slowSum)
+	}
+	if fastSum == 0 {
+		t.Fatal("expected non-zero rolling waveform after taps")
+	}
+
+	// let both decay with no further input.
+	for i := 11; i <= 300; i++ {
+		now := base.Add(time.Duration(i) * 16 * time.Millisecond)
+		fast.Tick(now)
+		slow.Tick(now)
+	}
+	var afterFast float64
+	for i := range fast.Wave {
+		afterFast += fast.Wave[i]
+	}
+	if afterFast >= fastSum {
+		t.Fatalf("expected rolling waveform to decay: before=%f after=%f", fastSum, afterFast)
+	}
+}
+
+func TestActiveTimeKPM(t *testing.T) {
+	base := time.Date(2026, 12, 29, 9, 0, 0, 0, time.UTC)
+	r := NewWithOptions(8, Options{ActiveThreshold: 2 * time.Second})
+
+	// zero active time initially.
+	if r.ActiveKPM() != 0 {
+		t.Fatalf("expected 0 ActiveKPM initially, got %d", r.ActiveKPM())
+	}
+
+	// burst 1: 6 taps spaced 500ms apart (2.5s active).
+	for i := 0; i < 6; i++ {
+		r.Tap(base.Add(time.Duration(i) * 500 * time.Millisecond))
+	}
+	// long idle gap: 30s (excluded).
+	// burst 2: 5 taps spaced 500ms apart (2.0s active).
+	burst2 := base.Add(33 * time.Second)
+	for i := 0; i < 5; i++ {
+		r.Tap(burst2.Add(time.Duration(i) * 500 * time.Millisecond))
+	}
+
+	if got := r.TotalHits(); got != 11 {
+		t.Fatalf("TotalHits = %d, want 11", got)
+	}
+	wantActive := 4500 * time.Millisecond
+	if got := r.ActiveTime(); got != wantActive {
+		t.Fatalf("ActiveTime = %v, want %v", got, wantActive)
+	}
+	if got := r.ActiveKPM(); got <= 0 {
+		t.Fatalf("expected positive ActiveKPM, got %d", got)
+	}
+
+	// out-of-order tap should not reduce activetime.
+	r.Tap(base.Add(1 * time.Second))
+	if got := r.ActiveTime(); got < wantActive {
+		t.Fatalf("ActiveTime moved backwards: %v < %v", got, wantActive)
+	}
 }
 
 func TestResize(t *testing.T) {

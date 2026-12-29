@@ -18,16 +18,17 @@ import (
 const EventSize = 24
 
 const (
-	evSyn    = 0x00
-	evKey    = 0x01
-	evRel    = 0x02
-	relX     = 0x00
-	relY     = 0x01
-	keyMax   = 0x2ff
-	keyEsc   = 1
-	keyEnter = 28
-	keyA     = 30
-	keySpace = 57
+	evSyn      = 0x00
+	evKey      = 0x01
+	evRel      = 0x02
+	synDropped = 0x03
+	relX       = 0x00
+	relY       = 0x01
+	keyMax     = 0x2ff
+	keyEsc     = 1
+	keyEnter   = 28
+	keyA       = 30
+	keySpace   = 57
 )
 
 // open opens the specified device, or every detected keyboard when path is "".
@@ -292,21 +293,33 @@ func ParseEvent(buf []byte) bool {
 	return evType == 1 && evVal == 1
 }
 
+// isdroppedevent reports whether buf is a linux syn_dropped event indicating
+// that the kernel input queue overflowed and events were lost.
+func isDroppedEvent(buf []byte) bool {
+	if len(buf) != EventSize {
+		return false
+	}
+	evType := binary.LittleEndian.Uint16(buf[16:18])
+	evCode := binary.LittleEndian.Uint16(buf[18:20])
+	return evType == evSyn && evCode == synDropped
+}
+
 // read streams key-press timestamps from f until done is closed or the device
-// dies. delivery blocks when the channel is full instead of dropping events:
-// a human typist cannot outrun the tui loop for long, and backpressure into
-// the kernel buffer beats silently losing keystrokes. terminal failures are
-// reported on errs (once) before read returns, so a yanked keyboard at least
-// says so instead of just going quiet.
+// dies. partial reads are preserved across eintr interruptions so records stay
+// aligned, and syn_dropped notifications are surfaced non-blockingly on errs.
 func Read(name string, f io.Reader, ch chan<- time.Time, done <-chan struct{}, errs chan<- error) {
 	buf := make([]byte, EventSize)
+	offset := 0
 	for {
-		// readfull preserves partial records instead of silently dropping them
-		if _, err := io.ReadFull(f, buf); err != nil {
-			clear(buf)
-			if errors.Is(err, syscall.EINTR) {
+		n, err := f.Read(buf[offset:])
+		if n > 0 {
+			offset += n
+		}
+		if offset < EventSize {
+			if err == nil || errors.Is(err, syscall.EINTR) {
 				continue
 			}
+			clear(buf)
 			select {
 			case <-done:
 				return
@@ -323,6 +336,15 @@ func Read(name string, f io.Reader, ch chan<- time.Time, done <-chan struct{}, e
 			case <-done:
 			}
 			return
+		}
+		offset = 0
+		if isDroppedEvent(buf) {
+			clear(buf)
+			select {
+			case errs <- fmt.Errorf("%s: input events dropped (SYN_DROPPED)", name):
+			default:
+			}
+			continue
 		}
 		isPress := ParseEvent(buf)
 		// immediately clear the event buffer so keycode bytes (buf[18:20])

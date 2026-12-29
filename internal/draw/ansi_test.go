@@ -1,0 +1,75 @@
+package draw
+
+import (
+	"bytes"
+	"io"
+	"strings"
+	"testing"
+)
+
+type fakeTTY struct {
+	resp    []byte
+	written bytes.Buffer
+}
+
+func (f *fakeTTY) Write(p []byte) (int, error) { return f.written.Write(p) }
+
+func (f *fakeTTY) Read(p []byte) (int, error) {
+	if len(f.resp) == 0 {
+		return 0, io.EOF
+	}
+	n := copy(p, f.resp)
+	f.resp = f.resp[n:]
+	return n, nil
+}
+
+func clearANSICache(idx int) {
+	ansiMu.Lock()
+	delete(ansiCache, idx)
+	ansiMu.Unlock()
+}
+
+func TestQueryOSC4ParsesResponse(t *testing.T) {
+	conn := &fakeTTY{resp: []byte("\x1b]4;6;rgb:00ab/cdef/1234\x1b\\")}
+	r, g, b, ok := queryOSC4(conn, 6)
+	if !ok {
+		t.Fatal("queryOSC4 failed to parse a valid response")
+	}
+	if r != 0x00 || g != 0xcd || b != 0x12 {
+		t.Fatalf("got (%02x,%02x,%02x), want (00,cd,12)", r, g, b)
+	}
+	if !strings.Contains(conn.written.String(), "]4;6;?") {
+		t.Fatalf("written query %q does not ask for slot 6", conn.written.String())
+	}
+}
+
+func TestPrewarmCachesAndQueryIsCacheOnly(t *testing.T) {
+	clearANSICache(42)
+	defer clearANSICache(42)
+
+	dials := 0
+	oldDial := openOSC4TTY
+	openOSC4TTY = func() (io.ReadWriter, error) {
+		dials++
+		return &fakeTTY{resp: []byte("\x1b]4;42;rgb:ffff/0000/8080\x07")}, nil
+	}
+	defer func() { openOSC4TTY = oldDial }()
+
+	PrewarmANSIColors([]int{42})
+	r, g, b, ok := queryANSIColor(42)
+	if !ok || r != 0xff || g != 0x00 || b != 0x80 {
+		t.Fatalf("after prewarm got (%02x,%02x,%02x,%v), want (ff,00,80,true)", r, g, b, ok)
+	}
+	// the render path must never open the tty again: querying is cache-only
+	_, _, _, _ = queryANSIColor(42)
+	if dials != 1 {
+		t.Fatalf("tty opened %d times, want exactly 1 (prewarm only)", dials)
+	}
+}
+
+func TestQueryANSIColorMiss(t *testing.T) {
+	clearANSICache(43)
+	if _, _, _, ok := queryANSIColor(43); ok {
+		t.Fatal("cache miss reported ok, render path would do I/O or lie")
+	}
+}

@@ -210,6 +210,18 @@ func (r *State) Tick(now time.Time) {
 	gravityKeep := math.Pow(0.86, frames) // was: prev*0.86 + val*0.14 per frame
 	blendKeep := math.Pow(0.52, frames)   // was: prev*0.52 + val*0.48 per frame
 
+	if frames == 0 {
+		// zero-length tick (repeat same-instant calls, clock skew clamp):
+		// stats may refresh, but animation state must not move at all.
+		// without this the blend below would rewrite Bins from prev
+		// (which spatial smoothing deliberately left unblurred).
+		r.prune(now)
+		if cur := r.KPM(now); cur > r.peak {
+			r.peak = cur
+		}
+		return
+	}
+
 	r.phase += 0.055 * frames
 	r.energy *= energyDecay
 
@@ -248,14 +260,20 @@ func (r *State) Tick(now time.Time) {
 		}
 	}
 
-	// reuse scratch buffer to avoid per-frame allocations during smoothing.
-	if n > 2 {
+	// spatial smoothing, scaled by elapsed frames like everything else:
+	// alpha is the old per-frame neighbour mix (0.28 at 60fps) converted to
+	// dt, so tick rate no longer changes blur strength, and a zero-length
+	// tick (frames == 0, alpha == 0) leaves the bars completely untouched
+	// instead of blurring them once per call for free.
+	if n > 2 && frames > 0 {
+		alpha := 1 - math.Pow(0.72, frames)
 		if len(r.smooth) != n {
 			r.smooth = make([]float64, n)
 		}
 		copy(r.smooth, r.Bins)
 		for i := 1; i < n-1; i++ {
-			r.smooth[i] = Clamp01(r.Bins[i]*0.72 + (r.Bins[i-1]+r.Bins[i+1])*0.14)
+			avg := (r.Bins[i-1] + r.Bins[i+1]) * 0.5
+			r.smooth[i] = Clamp01(r.Bins[i]*(1-alpha) + avg*alpha)
 		}
 		copy(r.Bins, r.smooth)
 	}

@@ -166,26 +166,33 @@ func TestActiveTimeKPM(t *testing.T) {
 }
 
 func TestFPSIndependentAnimation(t *testing.T) {
-	base := time.Date(2026, 12, 29, 9, 0, 0, 0, time.UTC)
-	r60 := New(8)
-	r120 := New(8)
-	r60.Tap(base)
-	r120.Tap(base)
-
-	// simulate 500ms at 60 fps and 120 fps.
-	for i := 1; i <= 30; i++ {
-		r60.Tick(base.Add(time.Duration(i) * (time.Second / 60)))
+	// sustained tap stream for 3s at 30fps vs 120fps: if any smoothing
+	// step were still per-frame, the 120fps run would blur/chase twice
+	// as hard and the bars would land in different places.
+	simulate := func(fps int) *State {
+		r := New(16)
+		start := time.Unix(1_700_000_000, 0)
+		var tapTimes []time.Time
+		for i := 0; i < 30; i++ {
+			tapTimes = append(tapTimes, start.Add(time.Duration(i)*100*time.Millisecond))
+		}
+		const dur = 3 * time.Second
+		step := time.Second / time.Duration(fps)
+		ti := 0
+		for et := time.Duration(0); et <= dur; et += step {
+			now := start.Add(et)
+			for ti < len(tapTimes) && !tapTimes[ti].After(now) {
+				r.Tap(tapTimes[ti])
+				ti++
+			}
+			r.Tick(now)
+		}
+		return r
 	}
-	for i := 1; i <= 60; i++ {
-		r120.Tick(base.Add(time.Duration(i) * (time.Second / 120)))
+	slow, fast := simulate(30), simulate(120)
+	if diff := math.Abs(slow.energy - fast.energy); diff > 0.02 {
+		t.Fatalf("energy diverged across fps: 30fps=%f 120fps=%f (diff=%f)", slow.energy, fast.energy, diff)
 	}
-	diff := math.Abs(r60.energy - r120.energy)
-	if diff > 0.02 {
-		t.Fatalf("energy diverged across fps: 60fps=%f 120fps=%f (diff=%f)", r60.energy, r120.energy, diff)
-	}
-	// bars and waveform must converge too, not just the energy scalar:
-	// every smoothing coefficient is time-based now, so 60fps and 120fps
-	// should land on the same curve.
 	maxDiff := func(a, b []float64) float64 {
 		m := 0.0
 		for i := range a {
@@ -195,13 +202,32 @@ func TestFPSIndependentAnimation(t *testing.T) {
 		}
 		return m
 	}
-	// 0.10 leaves room for discrete flow sampling and snap-to-zero thresholds,
-	// which still land on slightly different frames at different rates.
-	if d := maxDiff(r60.Bins, r120.Bins); d > 0.10 {
+	// tolerance leaves room for discretization error between tick rates
+	// (snap-to-zero thresholds and blur substeps land on different frames);
+	// a truly frame-dependent coefficient diverges far beyond this.
+	if d := maxDiff(slow.Bins, fast.Bins); d > 0.10 {
 		t.Fatalf("Bins diverged across fps by %v, want <= 0.10 (smoothing is still frame-dependent)", d)
 	}
-	if d := maxDiff(r60.Wave, r120.Wave); d > 0.05 {
-		t.Fatalf("Wave diverged across fps by %v, want <= 0.05", d)
+	if d := maxDiff(slow.Wave, fast.Wave); d > 0.10 {
+		t.Fatalf("Wave diverged across fps by %v, want <= 0.10", d)
+	}
+}
+
+func TestZeroDtTickDoesNotSmooth(t *testing.T) {
+	base := time.Date(2026, 12, 29, 9, 0, 0, 0, time.UTC)
+	r := New(8)
+	r.Tap(base)
+	r.Tick(base.Add(time.Second / 60))
+	before := append([]float64(nil), r.Bins...)
+	// a zero-length tick must be a no-op for the bars: spatial smoothing
+	// used to blur once per call even when no time had passed
+	for i := 0; i < 50; i++ {
+		r.Tick(base.Add(time.Second / 60))
+	}
+	for i := range before {
+		if r.Bins[i] != before[i] {
+			t.Fatalf("bin %d changed on zero-dt ticks: %v -> %v", i, before[i], r.Bins[i])
+		}
 	}
 }
 

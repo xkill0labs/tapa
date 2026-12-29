@@ -26,6 +26,7 @@
 - completed `SYN_DROPPED` recovery: events are ignored until the next `SYN_REPORT` after a kernel queue overflow, partial reads survive `EINTR`, and wedged `(0, nil)` readers give up with a report instead of spinning
 - moved OSC 4 palette queries to a one-time prewarm before the TUI starts reading the tty, so the colour lookup can never eat bubble tea's keystrokes
 - rejected custom theme names containing control characters or over 32 characters, enforced owner-only config dir permissions on pre-existing dirs, and sanitized startup warnings/errors before printing
+- fixed the OSC 4 prewarm echoing terminal replies into the prompt: queries now run in raw mode with poll reads and leftover reply bytes are drained instead of abandoned
 
 ## v0.3.0
 

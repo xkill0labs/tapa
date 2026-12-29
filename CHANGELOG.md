@@ -27,6 +27,7 @@
 - moved OSC 4 palette queries to a one-time prewarm before the TUI starts reading the tty, so the colour lookup can never eat bubble tea's keystrokes
 - rejected custom theme names containing control characters or over 32 characters, enforced owner-only config dir permissions on pre-existing dirs, and sanitized startup warnings/errors before printing
 - fixed the OSC 4 prewarm echoing terminal replies into the prompt: queries now run in raw mode with poll reads and leftover reply bytes are drained instead of abandoned
+- made spatial smoothing time-based too, so tick rate no longer changes blur strength and zero-length ticks leave the bars completely untouched
 
 ## v0.3.0
 

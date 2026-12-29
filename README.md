@@ -6,43 +6,54 @@ so i made a little typing visualizer for the terminal.
 
 you know cava? the thing that makes pretty bars when music is playing? well, this one does that when you're typing instead. because apparently even keyboards deserve their own little light show. yeah.
 
-it watches key press timings and turns them into moving bars. nothing particularly life-changing, but it's rather fun to look at while pretending to be productive.
+it watches key press timings and turns them into moving bars. start typing and they go up. stop typing and they go down. that's pretty much it :p
 
 ## about privacy...
 
-before anyone gets suspicious: tapa reads raw linux input events to notice *when* a key is pressed, and skips the keycode bytes (`buf[18:20]`) completely. which key it was is never read, stored, or sent anywhere.
+before anyone gets suspicious: tapa reads raw linux input events to notice when a key is pressed. it skips the keycode bytes (`buf[18:20]`), so it never reads which key you actually pressed.
 
-it keeps those timestamps around for six seconds, uses them for the animation, and works out keys per minute from them.
+the timestamps stay in memory for six seconds. they're used for the animation and the keys-per-minute counter, then they expire.
 
 - no passwords or text recorded
 - no words per minute or typing accuracy
 - no network access
 - everything stays on your machine
 
-## building it
+## installing
 
-```sh
-go build -o tapa ./cmd/tapa
-```
+### arch linux
 
-**or for prebuilts, use AUR helper (NEW)**
+tapa is available on the AUR as `tapa-bin`.
 
 with yay:
 
-```bash
+```sh
 yay -S tapa-bin
 ```
 
-or with paru:
+or paru:
 
-```bash
+```sh
 paru -S tapa-bin
 ```
-> ![NOTE]
-> this ![aur package](https://aur.archlinux.org/packages/tapa-bin) is maintained by my close friend ![Mr. Rafael Baboni Dominiquini](https://github.com/Dominiquini), and it takes time to update the AUR package, so it might delay by a day.
-> if you really need the latest binaries in case the aur is behind, you can refer to the GitHub releases or build it yourself!!
 
-pre-built binaries for `linux/amd64` and `linux/arm64` (plus `checksums.txt`) are also available on github releases.
+the AUR package is maintained by my close friend [Rafael Baboni Dominiquini](https://github.com/Dominiquini). it might take a little while for new releases to show up there.
+
+if you want the latest version, you can grab the binaries directly from [GitHub releases](https://github.com/xkill0labs/tapa/releases).
+
+### pre-built binaries
+
+pre-built binaries for `linux/amd64` and `linux/arm64` are available on the [releases page](https://github.com/xkill0labs/tapa/releases), along with `checksums.txt`.
+
+### building from source
+
+you'll need Go installed.
+
+```sh
+git clone https://github.com/xkill0labs/tapa.git
+cd tapa
+go build -o tapa ./cmd/tapa
+```
 
 ## running it
 
@@ -55,7 +66,7 @@ pre-built binaries for `linux/amd64` and `linux/arm64` (plus `checksums.txt`) ar
 ./tapa --version
 ```
 
-`--demo` is there if you just want to see what it looks like without setting anything up.
+`--demo` lets you see the bars without needing keyboard input. useful for trying out themes too.
 
 ## themes (20)
 
@@ -69,22 +80,36 @@ pre-built binaries for `linux/amd64` and `linux/arm64` (plus `checksums.txt`) ar
 
 ## keyboard shortcuts
 
-- `t` switch themes (saved automatically, see the config note)
+- `t` switch themes (saved automatically)
 - `c` switch terminal colours (ansi theme, saved automatically)
 - `r` reset stats (peak and kpm)
 - `q` / `ctrl+c` quit
 
-a quick config note: your theme and ansi colour choice live in `config.json` inside your XDG config directory (`$XDG_CONFIG_HOME/tapa/config.json`, which is usually `~/.config/tapa/config.json`). if that file is broken or can't be written, tapa warns you and starts fresh instead of silently forgetting everything. think of it as a tiny paper note taped to the monitor.
+## configuration
+
+your theme and ansi colour choice are saved in:
+
+`$XDG_CONFIG_HOME/tapa/config.json`
+
+if `XDG_CONFIG_HOME` isn't set, that's usually:
+
+`~/.config/tapa/config.json`
+
+if the config file is invalid or can't be written, tapa warns you and starts fresh.
 
 ## a small linux caveat
 
-linux doesn't let ordinary applications access keyboard input devices by default. to use tapa with your keyboard, add your user to the `input` group and log back in:
+linux doesn't let ordinary applications access keyboard input devices by default. to use tapa, add your user to the `input` group:
 
 ```sh
 sudo usermod -aG input $USER
 ```
 
-tapa opens all detected `*-event-kbd` devices at once (deduplicated by symlink), so a plugged-in mouse macro interface won't hijack your real keyboard. each one still has to prove it's a keyboard via kernel capabilities before tapa trusts it. if one device disconnects, the other readers keep running, and the dead one says so in the status line instead of going quiet.
+then log out and back in.
+
+tapa opens detected `*-event-kbd` devices, so it can handle multiple keyboards. it checks each device's kernel capabilities before treating it as a keyboard, and deduplicates symlinks so the same device isn't opened twice.
+
+if one keyboard disconnects, the others keep working. the disconnected device shows up in the status line.
 
 also, tapa doesn't draw a background colour. it just sits in your terminal and gets along with whatever colours you've already chosen.
 

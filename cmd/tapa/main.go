@@ -17,8 +17,8 @@ import (
 )
 
 const (
-	version = "0.3.0"
-	fps     = 60
+	version    = "0.4.0"
+	defaultFPS = 60
 )
 
 var colorSlots = []int{6, 4, 5, 2, 3, 1, 7}
@@ -28,25 +28,33 @@ type hitMsg time.Time
 type errMsg struct{ err error }
 
 type model struct {
-	r        *rhythm.State
-	hits     <-chan time.Time
-	errs     <-chan error
-	done     <-chan struct{}
-	w, h     int
-	themeIdx int
-	colorIdx int
-	minimal  bool
-	cfgPath  string
-	warn     string
-	now      time.Time
+	r             *rhythm.State
+	hits          <-chan time.Time
+	errs          <-chan error
+	done          <-chan struct{}
+	w, h          int
+	themeIdx      int
+	colorIdx      int
+	modeIdx       int
+	showWave      bool
+	showActiveKPM bool
+	fps           int
+	minimal       bool
+	cfgPath       string
+	baseCfg       config.Config
+	warn          string
+	now           time.Time
 }
 
 func (m model) Init() tea.Cmd {
-	return tea.Batch(tickCmd(), waitHit(m.hits, m.done), waitErr(m.errs, m.done))
+	return tea.Batch(tickCmd(m.fps), waitHit(m.hits, m.done), waitErr(m.errs, m.done))
 }
 
-func tickCmd() tea.Cmd {
-	return tea.Tick(time.Second/fps, func(t time.Time) tea.Msg {
+func tickCmd(fps int) tea.Cmd {
+	if fps <= 0 {
+		fps = defaultFPS
+	}
+	return tea.Tick(time.Second/time.Duration(fps), func(t time.Time) tea.Msg {
 		return tickMsg(t)
 	})
 }
@@ -94,6 +102,14 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case "c":
 			m.colorIdx = (m.colorIdx + 1) % len(colorSlots)
 			m.saveConfig()
+		case "m":
+			m.modeIdx = (m.modeIdx + 1) % len(draw.Modes)
+			m.saveConfig()
+		case "w":
+			m.showWave = !m.showWave
+			m.saveConfig()
+		case "s":
+			m.minimal = !m.minimal
 		case "r":
 			m.r.Reset()
 		}
@@ -114,7 +130,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		t := time.Time(msg)
 		m.now = t
 		m.r.Tick(t)
-		return m, tickCmd()
+		return m, tickCmd(m.fps)
 	}
 	return m, nil
 }
@@ -123,21 +139,42 @@ func (m *model) saveConfig() {
 	if m.cfgPath == "" {
 		return
 	}
-	if err := config.Save(m.cfgPath, config.Config{
-		Theme: draw.Themes[m.themeIdx].Name,
-		Color: m.colorIdx,
-	}); err != nil {
+	sw := m.showWave
+	sak := m.showActiveKPM
+	cfg := m.baseCfg
+	cfg.Theme = draw.Themes[m.themeIdx].Name
+	cfg.Color = m.colorIdx
+	cfg.Mode = draw.Modes[m.modeIdx]
+	cfg.ShowWave = &sw
+	cfg.ShowActiveKPM = &sak
+	if cfg.WaveTauMs == 0 {
+		cfg.WaveTauMs = config.DefaultWaveTauMs
+	}
+	if cfg.ActiveThresholdMs == 0 {
+		cfg.ActiveThresholdMs = config.DefaultActiveThresholdMs
+	}
+	if cfg.Decay == 0 {
+		cfg.Decay = config.DefaultDecay
+	}
+	if cfg.Sensitivity == 0 {
+		cfg.Sensitivity = config.DefaultSensitivity
+	}
+	if cfg.FPS == 0 {
+		cfg.FPS = m.fps
+	}
+	if err := config.Save(m.cfgPath, cfg); err != nil {
 		m.warn = fmt.Sprintf("couldn't save config (%v), theme changes won't stick", err)
 	}
 }
 
 func (m model) View() tea.View {
-	content := draw.Render(m.r, m.now, m.w, m.h, m.themeIdx, colorSlots[m.colorIdx], m.minimal)
+	content := draw.RenderWithOptions(m.r, m.now, m.w, m.h, m.themeIdx, colorSlots[m.colorIdx], m.minimal, draw.Options{
+		Mode:          draw.Modes[m.modeIdx],
+		ShowWave:      m.showWave,
+		ShowActiveKPM: m.showActiveKPM,
+	})
 	if m.warn != "" && m.w > 0 {
-		warn := m.warn
-		if r := []rune(warn); len(r) > m.w {
-			warn = string(r[:m.w])
-		}
+		warn := draw.TruncateWidth(m.warn, m.w)
 		content += "\n" + lipgloss.NewStyle().Foreground(lipgloss.Color("#f9e2af")).Render(warn)
 	}
 	v := tea.NewView(content)
@@ -175,6 +212,8 @@ func main() {
 	demo := flag.Bool("demo", false, "run synthetic bursty typing loop")
 	minimal := flag.Bool("minimal", false, "hide the stats footer")
 	themeName := flag.String("theme", "catppuccin", "starting color theme name")
+	modeFlag := flag.String("mode", "", "visualization mode: bars, waveform, mirrored")
+	listDevices := flag.Bool("list-devices", false, "list detected keyboard devices and exit")
 	showVersion := flag.Bool("version", false, "print version and exit")
 	flag.Usage = func() {
 		title := lipgloss.NewStyle().Foreground(lipgloss.Color("#cba6f7")).Bold(true).Render("tapa")
@@ -187,12 +226,15 @@ func main() {
 		fmt.Fprintf(os.Stderr, "%s\n", dim.Render("flags:"))
 		fmt.Fprintf(os.Stderr, "  %s  evdev keyboard path (default: auto-detect)\n", opt.Render("--device string"))
 		fmt.Fprintf(os.Stderr, "  %s           run synthetic bursty typing loop\n", opt.Render("--demo"))
+		fmt.Fprintf(os.Stderr, "  %s   list detected keyboard devices and exit\n", opt.Render("--list-devices"))
 		fmt.Fprintf(os.Stderr, "  %s        hide the stats footer\n", opt.Render("--minimal"))
+		fmt.Fprintf(os.Stderr, "  %s    visualization mode (bars, waveform, mirrored)\n", opt.Render("--mode string"))
 		fmt.Fprintf(os.Stderr, "  %s   starting theme (default: catppuccin)\n", opt.Render("--theme string"))
 		fmt.Fprintf(os.Stderr, "  %s        print version and exit\n", opt.Render("--version"))
 		fmt.Fprintf(os.Stderr, "\n%s\n", dim.Render("keys:"))
 		fmt.Fprintf(os.Stderr, "  %s   cycle theme    %s   cycle ansi color\n", opt.Render("t"), opt.Render("c"))
-		fmt.Fprintf(os.Stderr, "  %s   reset stats    %s   quit\n", opt.Render("r"), opt.Render("q"))
+		fmt.Fprintf(os.Stderr, "  %s   cycle mode     %s   toggle rolling wave\n", opt.Render("m"), opt.Render("w"))
+		fmt.Fprintf(os.Stderr, "  %s   toggle stats   %s   reset stats    %s   quit\n", opt.Render("s"), opt.Render("r"), opt.Render("q"))
 	}
 	flag.Parse()
 
@@ -207,10 +249,49 @@ func main() {
 		return
 	}
 
+	if *listDevices {
+		title := lipgloss.NewStyle().Foreground(lipgloss.Color("#cba6f7")).Bold(true)
+		dim := lipgloss.NewStyle().Faint(true)
+		pathStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("#89b4fa"))
+		okStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("#a6e3a1"))
+		badStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("#f38ba8"))
+		warnStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("#f9e2af"))
+
+		infos := evdev.ListDevices()
+		fmt.Printf("%s %s\n\n", title.Render("tapa"), dim.Render("detected keyboards"))
+		if len(infos) == 0 {
+			fmt.Println(dim.Render("none found under /dev/input"))
+			return
+		}
+
+		for _, info := range infos {
+			name := info.Name
+			if name == "" {
+				name = "(unknown)"
+			}
+			state := okStyle.Render("ok")
+			if !info.Usable {
+				state = badStyle.Render("unusable")
+			}
+			if !info.Accessible {
+				state = badStyle.Render("no access")
+			}
+			fmt.Printf("  %s  %s  %s\n", state, pathStyle.Render(info.Path), dim.Render(name))
+			if info.Reason != "" {
+				fmt.Printf("      %s\n", warnStyle.Render(info.Reason))
+			}
+		}
+		return
+	}
+
 	themeSet := false
+	modeSet := false
 	flag.Visit(func(f *flag.Flag) {
-		if f.Name == "theme" {
+		switch f.Name {
+		case "theme":
 			themeSet = true
+		case "mode":
+			modeSet = true
 		}
 	})
 
@@ -230,6 +311,8 @@ func main() {
 			cfg = config.Config{}
 		}
 	}
+
+	draw.RegisterCustomThemes(cfg.CustomThemes)
 
 	selectedTheme := *themeName
 	if !themeSet && cfg.Theme != "" {
@@ -257,9 +340,44 @@ func main() {
 		os.Exit(1)
 	}
 
+	selectedMode := config.DefaultMode
+	if cfg.Mode != "" {
+		selectedMode = cfg.Mode
+	}
+	if modeSet && *modeFlag != "" {
+		selectedMode = strings.ToLower(strings.TrimSpace(*modeFlag))
+	}
+	modeIdx := -1
+	for i, md := range draw.Modes {
+		if md == selectedMode {
+			modeIdx = i
+			break
+		}
+	}
+	if modeIdx == -1 {
+		printErr(fmt.Errorf("unknown mode %q (available: %s)", selectedMode, strings.Join(draw.Modes, ", ")))
+		os.Exit(1)
+	}
+
 	colorIdx := cfg.Color
 	if colorIdx < 0 || colorIdx >= len(colorSlots) {
 		colorIdx = 0
+	}
+
+	fpsVal := cfg.FPS
+	if fpsVal <= 0 {
+		fpsVal = defaultFPS
+	}
+
+	rOpts := rhythm.Options{
+		Decay:       cfg.Decay,
+		Sensitivity: cfg.Sensitivity,
+	}
+	if cfg.WaveTauMs > 0 {
+		rOpts.WaveTau = time.Duration(cfg.WaveTauMs) * time.Millisecond
+	}
+	if cfg.ActiveThresholdMs > 0 {
+		rOpts.ActiveThreshold = time.Duration(cfg.ActiveThresholdMs) * time.Millisecond
 	}
 
 	hits := make(chan time.Time, 256)
@@ -286,17 +404,22 @@ func main() {
 	}
 
 	m := model{
-		r:        rhythm.New(40),
-		hits:     hits,
-		errs:     errs,
-		done:     done,
-		w:        40,
-		h:        8,
-		themeIdx: themeIdx,
-		colorIdx: colorIdx,
-		minimal:  *minimal,
-		cfgPath:  cfgPath,
-		now:      time.Now(),
+		r:             rhythm.NewWithOptions(40, rOpts),
+		hits:          hits,
+		errs:          errs,
+		done:          done,
+		w:             40,
+		h:             8,
+		themeIdx:      themeIdx,
+		colorIdx:      colorIdx,
+		modeIdx:       modeIdx,
+		showWave:      cfg.ShowWaveEnabled(),
+		showActiveKPM: cfg.ShowActiveKPMEnabled(),
+		fps:           fpsVal,
+		minimal:       *minimal,
+		cfgPath:       cfgPath,
+		baseCfg:       cfg,
+		now:           time.Now(),
 	}
 
 	p := tea.NewProgram(m)
@@ -310,7 +433,7 @@ func main() {
 	}
 }
 
-// validateArgs rejects flag combinations that make no sense, instead of
+// validateargs rejects flag combinations that make no sense, instead of
 // quietly ignoring whatever the user typed.
 func validateArgs(args []string, demo bool, device string) error {
 	if len(args) > 0 {

@@ -1,5 +1,22 @@
 # changelog
 
+## v0.4.0
+
+- added rolling-average braille waveform overlay on top of classic bars (`w` to toggle, configurable `wave_tau_ms`)
+- added active-time KPM (`act` in the footer, excludes idle gaps longer than `active_threshold_ms`)
+- added `waveform` (shaded braille area graph) and `mirrored` visualization modes (`--mode` flag and `m` keybinding)
+- added `s` keybinding to toggle minimal mode (stats footer) inside the app
+- added OSC 4 runtime terminal color querying so the `ansi` theme shades smoothly from dark to light using your terminal's actual palette
+- added `--list-devices` diagnostic flag (lists name, path, accessibility, usability, and rejection reason)
+- added explicit saving of all config fields (`theme`, `color`, `mode`, `show_wave`, `show_active_kpm`, `wave_tau_ms`, `active_threshold_ms`, `decay`, `sensitivity`, `fps`) and validated `custom_themes` in `config.json`
+- fixed evdev discovery so sysfs fallback runs even when preferred `by-path`/`by-id` candidates fail validation
+- cleared evdev event buffer after each read so keycode bytes aren't left in reusable memory
+- handled `EINTR` gracefully in evdev reader
+- fixed display-width truncation (`TruncateWidth`) for wide Unicode/emoji status and warning text
+- cleared obsolete timestamp entries from `hits` backing array on `prune()` and full state reset on `Reset()`
+- guarded against backwards clock skew in `Tap()` and `Tick()`
+- updated README privacy, permissions, and configuration docs
+
 ## v0.3.0
 
 - added automatic theme and ansi color saving in `~/.config/tapa/config.json` (`internal/config`), so you don't have to hammer `t` every launch

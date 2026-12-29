@@ -10,9 +10,9 @@ it watches key press timings and turns them into moving bars. nothing particular
 
 ## about privacy...
 
-before anyone gets suspicious: tapa reads raw linux input events to notice *when* a key is pressed, and skips the keycode bytes (`buf[18:20]`) completely. which key it was is never read, stored, or sent anywhere.
+before anyone gets suspicious: tapa reads raw linux `struct input_event` records (24 bytes) to notice *when* a key is pressed, ignores the keycode bytes (`buf[18:20]`) completely, and clears the reusable read buffer immediately after each event. which key it was is never interpreted, stored, logged, or sent anywhere.
 
-it keeps those timestamps around for six seconds, uses them for the animation, and works out keys per minute from them.
+it keeps recent key-press timestamps around for six seconds for the rolling KPM window, plus lightweight in-memory counters for active-time KPM and the smoothed waveform.
 
 - no passwords or text recorded
 - no words per minute or typing accuracy
@@ -32,6 +32,8 @@ pre-built binaries for `linux/amd64` and `linux/arm64` (plus `checksums.txt`) ar
 ```sh
 ./tapa
 ./tapa --demo
+./tapa --list-devices
+./tapa --mode mirrored
 ./tapa --theme tokyonight
 ./tapa --minimal
 ./tapa --device /dev/input/event3
@@ -39,6 +41,7 @@ pre-built binaries for `linux/amd64` and `linux/arm64` (plus `checksums.txt`) ar
 ```
 
 `--demo` is there if you just want to see what it looks like without setting anything up.
+`--list-devices` prints detected keyboard devices, their accessibility/usability status, and exits without starting the TUI.
 
 ## themes (20)
 
@@ -54,14 +57,45 @@ pre-built binaries for `linux/amd64` and `linux/arm64` (plus `checksums.txt`) ar
 
 - `t` switch themes (saved automatically, see the config note)
 - `c` switch terminal colours (ansi theme, saved automatically)
-- `r` reset stats (peak and kpm)
+- `m` cycle visualization mode (`bars`, `waveform`, `mirrored`)
+- `w` toggle rolling-average waveform overlay
+- `s` toggle stats footer (minimal mode)
+- `r` reset stats (peak, kpm, active-time kpm, total hits, and waveform)
 - `q` / `ctrl+c` quit
 
-a quick config note: your theme and ansi colour choice live in `config.json` inside your XDG config directory (`$XDG_CONFIG_HOME/tapa/config.json`, which is usually `~/.config/tapa/config.json`). if that file is broken or can't be written, tapa warns you and starts fresh instead of silently forgetting everything. think of it as a tiny paper note taped to the monitor.
+## configuration
+
+your preferences live in `config.json` inside your XDG config directory (`$XDG_CONFIG_HOME/tapa/config.json`, usually `~/.config/tapa/config.json`). all fields are optional and backward compatible:
+
+```json
+{
+  "theme": "catppuccin",
+  "color": 0,
+  "mode": "bars",
+  "show_wave": true,
+  "show_active_kpm": true,
+  "wave_tau_ms": 1200,
+  "active_threshold_ms": 2000,
+  "decay": 0.92,
+  "sensitivity": 1.0,
+  "fps": 60,
+  "custom_themes": {
+    "mytheme": ["#112233", "#223344", "#334455", "#445566", "#556677"]
+  }
+}
+```
+
+- `wave_tau_ms`: exponential smoothing time constant (ms, `100`–`15000`, default `1200`) for the rolling waveform overlay.
+- `active_threshold_ms`: inactivity gap (ms, `200`–`30000`, default `2000`) that ends an active typing burst for active-time KPM (`total_hits / active_minutes`).
+- `decay`: bar falloff multiplier (`0.50`–`0.99`, default `0.92`).
+- `sensitivity`: tap amplitude multiplier (`0.2`–`5.0`, default `1.0`).
+- `fps`: frame rate (`10`–`120`, default `60`).
+
+if the config file is broken or can't be written, tapa warns you and starts fresh instead of crashing.
 
 ## a small linux caveat
 
-linux doesn't let ordinary applications access keyboard input devices by default. to use tapa with your keyboard, add your user to the `input` group and log back in:
+linux doesn't let ordinary applications access keyboard input devices by default. first check whether your desktop session already grants access via logind/udev ACLs (`tapa --list-devices`). if not, adding your user to the `input` group grants broad access to raw input events across your system, so consider the security trade-off before running:
 
 ```sh
 sudo usermod -aG input $USER

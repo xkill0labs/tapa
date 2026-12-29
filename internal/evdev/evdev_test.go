@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -228,5 +229,137 @@ func TestFilterKeyboards(t *testing.T) {
 	}
 	if len(errs) != 1 || !strings.Contains(errs[0].Error(), "event2") {
 		t.Fatalf("errs = %v, want one error naming event2", errs)
+	}
+}
+
+type readStep struct {
+	data []byte
+	err  error
+}
+
+type stepReader struct {
+	steps []readStep
+	idx   int
+	off   int
+}
+
+func (s *stepReader) Read(p []byte) (int, error) {
+	if s.idx >= len(s.steps) {
+		return 0, io.EOF
+	}
+	st := s.steps[s.idx]
+	if st.data == nil {
+		s.idx++
+		return 0, st.err
+	}
+	n := copy(p, st.data[s.off:])
+	s.off += n
+	if s.off >= len(st.data) {
+		s.idx++
+		s.off = 0
+	}
+	return n, nil
+}
+
+func TestReadPartialAcrossEINTR(t *testing.T) {
+	ev := makeEvent(1, 30, 1)
+	r := &stepReader{steps: []readStep{
+		{data: ev[:10]},
+		{err: syscall.EINTR},
+		{err: syscall.EINTR},
+		{data: ev[10:]},
+	}}
+	ch := make(chan time.Time, 2)
+	errs := make(chan error, 2)
+	done := make(chan struct{})
+	defer close(done)
+
+	Read("kbd", r, ch, done, errs)
+	if len(ch) != 1 {
+		t.Fatalf("got %d hits, want 1 (partial record across EINTRs must stay aligned)", len(ch))
+	}
+}
+
+func TestReadSynDroppedResync(t *testing.T) {
+	r := &stepReader{steps: []readStep{
+		{data: makeEvent(1, 30, 1)}, // press before the drop: counts
+		{data: makeEvent(0, 3, 0)},  // SYN_DROPPED
+		{data: makeEvent(1, 31, 1)}, // press while desynced: ignored
+		{data: makeEvent(0, 0, 0)},  // SYN_REPORT: resync
+		{data: makeEvent(1, 32, 1)}, // press after resync: counts
+	}}
+	ch := make(chan time.Time, 4)
+	errs := make(chan error, 4)
+	done := make(chan struct{})
+	defer close(done)
+
+	Read("kbd", r, ch, done, errs)
+	if len(ch) != 2 {
+		t.Fatalf("got %d hits, want 2 (desynced press must be ignored)", len(ch))
+	}
+	if len(errs) == 0 || !strings.Contains((<-errs).Error(), "SYN_DROPPED") {
+		t.Fatalf("expected a SYN_DROPPED report, errs=%v", errs)
+	}
+}
+
+type blockingPartialReader struct {
+	first    []byte
+	released chan struct{}
+	served   bool
+}
+
+func (b *blockingPartialReader) Read(p []byte) (int, error) {
+	if !b.served {
+		b.served = true
+		return copy(p, b.first), nil
+	}
+	<-b.released
+	return 0, io.EOF
+}
+
+func TestReadShutdownDuringPartialRead(t *testing.T) {
+	ch := make(chan time.Time, 1)
+	errs := make(chan error, 1)
+	done := make(chan struct{})
+	rel := make(chan struct{})
+	returned := make(chan struct{})
+	go func() {
+		Read("kbd", &blockingPartialReader{first: makeEvent(1, 30, 1)[:5], released: rel}, ch, done, errs)
+		close(returned)
+	}()
+	time.Sleep(100 * time.Millisecond) // let the partial record land
+	close(done)
+	close(rel)
+	select {
+	case <-returned:
+	case <-time.After(2 * time.Second):
+		t.Fatal("reader did not return after shutdown during a partial read")
+	}
+	if len(ch) != 0 || len(errs) != 0 {
+		t.Fatalf("shutdown mid-record delivered hits=%d errs=%d, want both 0", len(ch), len(errs))
+	}
+}
+
+type emptyReader struct{}
+
+func (emptyReader) Read(p []byte) (int, error) { return 0, nil }
+
+func TestReadGivesUpOnEmptyReads(t *testing.T) {
+	ch := make(chan time.Time, 1)
+	errs := make(chan error, 1)
+	done := make(chan struct{})
+	defer close(done)
+	returned := make(chan struct{})
+	go func() {
+		Read("kbd", emptyReader{}, ch, done, errs)
+		close(returned)
+	}()
+	select {
+	case <-returned:
+	case <-time.After(2 * time.Second):
+		t.Fatal("reader spun forever on (0, nil) reads")
+	}
+	if len(errs) != 1 || !strings.Contains((<-errs).Error(), "no data") {
+		t.Fatalf("expected one no-data report, errs=%v", errs)
 	}
 }

@@ -293,6 +293,16 @@ func ParseEvent(buf []byte) bool {
 	return evType == 1 && evVal == 1
 }
 
+// issynreport reports whether buf is a SYN_REPORT event, which ends a frame
+// batch and also terminates the resync period after a SYN_DROPPED.
+func isSynReport(buf []byte) bool {
+	if len(buf) != EventSize {
+		return false
+	}
+	return binary.LittleEndian.Uint16(buf[16:18]) == evSyn &&
+		binary.LittleEndian.Uint16(buf[18:20]) == 0
+}
+
 // isdroppedevent reports whether buf is a linux syn_dropped event indicating
 // that the kernel input queue overflowed and events were lost.
 func isDroppedEvent(buf []byte) bool {
@@ -307,13 +317,28 @@ func isDroppedEvent(buf []byte) bool {
 // read streams key-press timestamps from f until done is closed or the device
 // dies. partial reads are preserved across eintr interruptions so records stay
 // aligned, and syn_dropped notifications are surfaced non-blockingly on errs.
+// after a syn_dropped the stream is desynced mid-batch, so events are ignored
+// until the next SYN_REPORT resynchronises the client with the kernel.
 func Read(name string, f io.Reader, ch chan<- time.Time, done <-chan struct{}, errs chan<- error) {
 	buf := make([]byte, EventSize)
 	offset := 0
+	desync := false
+	emptyReads := 0
 	for {
 		n, err := f.Read(buf[offset:])
 		if n > 0 {
 			offset += n
+			emptyReads = 0
+		} else if err == nil {
+			// a reader returning (0, nil) forever would spin this loop hot
+			emptyReads++
+			if emptyReads > 1024 {
+				select {
+				case errs <- fmt.Errorf("%s: reader returned no data repeatedly, giving up", name):
+				case <-done:
+				}
+				return
+			}
 		}
 		if offset < EventSize {
 			if err == nil || errors.Is(err, syscall.EINTR) {
@@ -339,11 +364,21 @@ func Read(name string, f io.Reader, ch chan<- time.Time, done <-chan struct{}, e
 		}
 		offset = 0
 		if isDroppedEvent(buf) {
+			// kernel queue overflowed: everything until the next
+			// SYN_REPORT is untrustworthy, so stop believing events
+			desync = true
 			clear(buf)
 			select {
 			case errs <- fmt.Errorf("%s: input events dropped (SYN_DROPPED)", name):
 			default:
 			}
+			continue
+		}
+		if desync {
+			if isSynReport(buf) {
+				desync = false
+			}
+			clear(buf)
 			continue
 		}
 		isPress := ParseEvent(buf)

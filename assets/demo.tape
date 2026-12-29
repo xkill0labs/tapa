@@ -1,12 +1,13 @@
-# the full tour: flags, version, every theme (all 20), every key, and both quit keys.
+# the full v0.4.0 tour: version, help, --list-devices, all modes, rolling wave,
+# minimal toggle, all 20 themes, every keybind, and both quit keys.
 # needs vhs + ffmpeg + ttyd + go: `vhs assets/demo.tape`
 Output assets/demo.gif
 
 Set Shell "bash"
 Set FontFamily "JetBrainsMono Nerd Font"
 Set FontSize 18
-Set Width 920
-Set Height 310
+Set Width 960
+Set Height 420
 Set Padding 20
 Set Framerate 60
 Set TypingSpeed 35ms
@@ -26,13 +27,16 @@ Type "clear"
 Enter
 Show
 
-# flags and version first
+# flags, version, and device diagnostics first
 Type "./tapa --version"
 Enter
 Sleep 1.2s
+Type "./tapa --list-devices"
+Enter
+Sleep 2s
 Type "./tapa -h"
 Enter
-Sleep 3s
+Sleep 3.5s
 
 # start on ansi so the c key has something to do
 Type "./tapa --demo --theme ansi"
@@ -45,57 +49,78 @@ Sleep 1s
 Type "c"
 Sleep 1s
 
-# t walks through all 19 gradient themes: monochrome, catppuccin ... lava, sunset
+# t walks through the first batch of gradient themes
 Type "t"
-Sleep 1.4s
+Sleep 1.2s
 Type "t"
-Sleep 1.4s
-Type "t"
-Sleep 1.4s
-Type "t"
-Sleep 1.4s
-Type "t"
-Sleep 1.4s
+Sleep 1.2s
 
-# r resets the peak and kpm window mid-tour - watch the status line
+# m cycles visualization modes: bars -> waveform (shaded braille) -> mirrored -> bars
+Type "m"
+Sleep 2.5s
+Type "m"
+Sleep 2.5s
+Type "m"
+Sleep 1.5s
+
+# w toggles the braille rolling-average waveform overlay on top of classic bars
+Type "w"
+Sleep 2.5s
+Type "w"
+Sleep 1s
+
+# s toggles minimal mode (stats footer) right inside the app
+Type "s"
+Sleep 1.8s
+Type "s"
+Sleep 1.2s
+
+# r resets peak, kpm, active-time kpm, and total hits mid-tour
 Type "r"
 Sleep 1.2s
 
+# t walks through the rest of the 20 built-in themes
 Type "t"
-Sleep 1.4s
+Sleep 1.1s
 Type "t"
-Sleep 1.4s
+Sleep 1.1s
 Type "t"
-Sleep 1.4s
+Sleep 1.1s
 Type "t"
-Sleep 1.4s
+Sleep 1.1s
 Type "t"
-Sleep 1.4s
+Sleep 1.1s
 Type "t"
-Sleep 1.4s
+Sleep 1.1s
 Type "t"
-Sleep 1.4s
+Sleep 1.1s
 Type "t"
-Sleep 1.4s
+Sleep 1.1s
 Type "t"
-Sleep 1.4s
+Sleep 1.1s
 Type "t"
-Sleep 1.4s
+Sleep 1.1s
 Type "t"
-Sleep 1.4s
+Sleep 1.1s
 Type "t"
-Sleep 1.4s
+Sleep 1.1s
 Type "t"
-Sleep 1.4s
+Sleep 1.1s
 Type "t"
-Sleep 1.4s
+Sleep 1.1s
+Type "t"
+Sleep 1.1s
+Type "t"
+Sleep 1.1s
+Type "t"
+Sleep 1.2s
 
 # sunset's the last one. q quits.
 Type "q"
 Sleep 1s
 
-# minimal: same bars, no status line, default theme (catppuccin) applies
-Type "./tapa --demo --minimal"
+# minimal + waveform mode straight from flags
+Type "./tapa --demo --minimal --mode waveform --theme catppuccin"
 Enter
 Sleep 3s
 Type "t"

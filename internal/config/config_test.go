@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -70,6 +71,54 @@ func TestSaveFailureLeavesNoTempFiles(t *testing.T) {
 	leftovers, _ := filepath.Glob(filepath.Join(dir, ".config-*.tmp"))
 	if len(leftovers) != 0 {
 		t.Fatalf("temp files left behind after failed save: %v", leftovers)
+	}
+}
+
+var validStops = [5]string{"#111111", "#222222", "#333333", "#444444", "#555555"}
+
+func TestValidateRejectsControlThemeNames(t *testing.T) {
+	for _, name := range []string{"bad\x1b[31mred", "bad\nname", "tab\tname"} {
+		cfg := Config{CustomThemes: map[string][5]string{name: validStops}}
+		err := cfg.Validate()
+		if err == nil {
+			t.Fatalf("Validate() accepted control-char theme name %q", name)
+		}
+		if strings.Contains(err.Error(), "\x1b") || strings.Contains(err.Error(), "\n") {
+			t.Fatalf("error leaks raw control characters: %q", err.Error())
+		}
+	}
+}
+
+func TestValidateRejectsLongThemeName(t *testing.T) {
+	name := strings.Repeat("a", maxCustomThemeNameLen+1)
+	cfg := Config{CustomThemes: map[string][5]string{name: validStops}}
+	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "too long") {
+		t.Fatalf("Validate() = %v, want a too-long error", err)
+	}
+	// exactly at the limit is fine
+	cfg = Config{CustomThemes: map[string][5]string{strings.Repeat("a", maxCustomThemeNameLen): validStops}}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("Validate() rejected a max-length name: %v", err)
+	}
+}
+
+func TestSaveFixesExistingDirPermissions(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "tapa")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := Save(filepath.Join(dir, "config.json"), Config{Theme: "nord"}); err != nil {
+		t.Fatalf("Save() error: %v", err)
+	}
+	di, err := os.Stat(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := di.Mode().Perm(); got != 0o700 {
+		t.Fatalf("existing dir mode after Save = %o, want 700 (corrected)", got)
 	}
 }
 

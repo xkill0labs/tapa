@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 const (
@@ -17,6 +19,7 @@ const (
 	DefaultSensitivity       = 1.0
 	DefaultWaveTauMs         = 1200
 	DefaultActiveThresholdMs = 2000
+	maxCustomThemeNameLen    = 32
 )
 
 var validModes = map[string]bool{
@@ -109,6 +112,17 @@ func (c *Config) Validate() error {
 		if strings.TrimSpace(name) == "" {
 			return fmt.Errorf("custom theme name cannot be empty")
 		}
+		// theme names end up in status lines and error messages, so control
+		// characters (ESC especially) are rejected outright, not just trimmed.
+		// %q in the messages below escapes anything sneaky that slips through.
+		if utf8.RuneCountInString(name) > maxCustomThemeNameLen {
+			return fmt.Errorf("custom theme name %q is too long (max %d characters)", name, maxCustomThemeNameLen)
+		}
+		for _, r := range name {
+			if unicode.IsControl(r) {
+				return fmt.Errorf("custom theme name %q contains control characters", name)
+			}
+		}
 		for i, s := range stops {
 			if !hexColorRe.MatchString(s) {
 				return fmt.Errorf("custom theme %q stop %d: invalid hex color %q (expected #RRGGBB)", name, i, s)
@@ -151,12 +165,19 @@ func Load(path string) (Config, error) {
 
 // save writes cfg to path atomically via a temp file in the same directory.
 // the temp file is removed again if anything fails halfway, and both the
-// directory (0700) and the file (0600) are created owner-only: your saved
-// theme is not interesting, but it is still yours.
+// directory (0700) and the file (0600) are owner-only: your saved theme is
+// not interesting, but it is still yours. a pre-existing tapa config dir
+// gets its permissions corrected too; MkdirAll alone would leave a lax
+// 0755 dir exactly as lax as it found it.
 func Save(path string, cfg Config) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("create config dir: %w", err)
+	}
+	if filepath.Base(dir) == "tapa" {
+		if err := os.Chmod(dir, 0o700); err != nil {
+			return fmt.Errorf("chmod config dir: %w", err)
+		}
 	}
 	b, err := json.MarshalIndent(cfg, "", "  ")
 	if err != nil {

@@ -10,8 +10,14 @@
 - added `--list-devices` diagnostic flag (lists name, path, accessibility, usability, and rejection reason)
 - added explicit saving of all config fields (`theme`, `color`, `mode`, `show_wave`, `show_active_kpm`, `wave_tau_ms`, `active_threshold_ms`, `decay`, `sensitivity`, `fps`) and validated `custom_themes` in `config.json`
 - fixed evdev discovery so sysfs fallback runs even when preferred `by-path`/`by-id` candidates fail validation
+- preserved partial evdev reads across `EINTR` interruptions and reported kernel `SYN_DROPPED` queue overflows
 - cleared evdev event buffer after each read so keycode bytes aren't left in reusable memory
-- handled `EINTR` gracefully in evdev reader
+- made animation progression time-based (`dt`) so changing FPS changes smoothness, not animation speed
+- refined active-time KPM to count measured burst intervals (`activeHits / activeMinutes`) so short bursts aren't inflated
+- reused a scratch buffer for frame smoothing to avoid per-frame allocations
+- sorted custom theme registration for deterministic theme cycling and sanitized terminal control characters
+- guarded `waitErr()` against closed error channels
+- brought `release.yml` up to parity with `ci.yml` (`gofmt` and `go vet`)
 - fixed display-width truncation (`TruncateWidth`) for wide Unicode/emoji status and warning text
 - cleared obsolete timestamp entries from `hits` backing array on `prune()` and full state reset on `Reset()`
 - guarded against backwards clock skew in `Tap()` and `Tick()`

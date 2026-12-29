@@ -25,7 +25,24 @@ it keeps those timestamps around for six seconds, uses them for the animation, a
 go build -o tapa ./cmd/tapa
 ```
 
-pre-built binaries for `linux/amd64` and `linux/arm64` (plus `checksums.txt`) are attached to each github release.
+**or for prebuilts, use AUR helper (NEW)**
+
+with yay:
+
+```bash
+yay -S tapa-bin
+```
+
+or with paru:
+
+```bash
+paru -S tapa-bin
+```
+> ![NOTE]
+> this ![aur package](https://aur.archlinux.org/packages/tapa-bin) is maintained by my close friend ![Mr. Rafael Baboni Dominiquini](https://github.com/Dominiquini), and it takes time to update the AUR package, so it might delay by a day.
+> if you really need the latest binaries in case the aur is behind, you can refer to the GitHub releases or build it yourself!!
+
+pre-built binaries for `linux/amd64` and `linux/arm64` (plus `checksums.txt`) are also available on github releases.
 
 ## running it
 

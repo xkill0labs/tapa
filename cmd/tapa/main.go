@@ -1,11 +1,14 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"math/rand/v2"
 	"os"
+	"os/signal"
 	"strings"
+	"syscall"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
@@ -17,7 +20,7 @@ import (
 )
 
 const (
-	version    = "0.4.0"
+	version    = "0.5.0"
 	defaultFPS = 60
 )
 
@@ -26,6 +29,14 @@ var colorSlots = []int{6, 4, 5, 2, 3, 1, 7}
 type tickMsg time.Time
 type hitMsg time.Time
 type errMsg struct{ err error }
+type kbdListMsg struct{ items []string }
+type kbdSwitchedMsg struct {
+	sel string
+	err error
+}
+type reloadCfgMsg struct{}
+type reconnectMsg struct{}
+type watchMsg struct{}
 
 type model struct {
 	r             *rhythm.State
@@ -40,14 +51,31 @@ type model struct {
 	showActiveKPM bool
 	fps           int
 	minimal       bool
+	density       int
+	helpOpen      bool
+	themeOpen     bool
+	themeCursor   int
+	themePrev     int
 	cfgPath       string
+	cfgMod        time.Time
+	watchTick     int
 	baseCfg       config.Config
+	evMgr         *evdev.Manager
+	kbdOpen       bool
+	kbdItems      []string
+	kbdCursor     int
 	warn          string
 	now           time.Time
 }
 
 func (m model) Init() tea.Cmd {
-	return tea.Batch(tickCmd(m.fps), waitHit(m.hits, m.done), waitErr(m.errs, m.done))
+	return tea.Batch(tickCmd(m.fps), waitHit(m.hits, m.done), waitErr(m.errs, m.done), watchCmd())
+}
+
+func watchCmd() tea.Cmd {
+	return tea.Tick(250*time.Millisecond, func(time.Time) tea.Msg {
+		return watchMsg{}
+	})
 }
 
 func tickCmd(fps int) tea.Cmd {
@@ -96,12 +124,87 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case tea.KeyPressMsg:
+		if m.themeOpen {
+			switch msg.String() {
+			case "esc", "T":
+				m.themeIdx = m.themePrev
+				m.themeOpen = false
+			case "up", "k":
+				if m.themeCursor > 0 {
+					m.themeCursor--
+					m.themeIdx = m.themeCursor
+				}
+			case "down", "j":
+				if m.themeCursor < len(draw.Themes)-1 {
+					m.themeCursor++
+					m.themeIdx = m.themeCursor
+				}
+			case "enter":
+				m.themeIdx = m.themeCursor
+				m.themeOpen = false
+				m.saveConfig()
+			case "q", "ctrl+c":
+				return m, tea.Quit
+			}
+			return m, nil
+		}
+		if m.helpOpen {
+			switch msg.String() {
+			case "esc", "?", "q", "ctrl+c":
+				if msg.String() == "q" || msg.String() == "ctrl+c" {
+					return m, tea.Quit
+				}
+				m.helpOpen = false
+			}
+			return m, nil
+		}
+		if m.kbdOpen {
+			switch msg.String() {
+			case "esc", "i":
+				m.kbdOpen = false
+			case "up", "k":
+				if m.kbdCursor > 0 {
+					m.kbdCursor--
+				}
+			case "down", "j":
+				if m.kbdCursor < len(m.kbdItems)-1 {
+					m.kbdCursor++
+				}
+			case "enter":
+				if len(m.kbdItems) > 0 && m.kbdCursor >= 0 && m.kbdCursor < len(m.kbdItems) {
+					sel := m.kbdItems[m.kbdCursor]
+					if sel == "all keyboards" {
+						sel = ""
+					}
+					m.kbdOpen = false
+					if m.evMgr != nil {
+						return m, switchKeyboardCmd(m.evMgr, sel)
+					}
+					m.baseCfg.Keyboard = sel
+					m.saveConfig()
+				} else {
+					m.kbdOpen = false
+				}
+			case "q", "ctrl+c":
+				return m, tea.Quit
+			}
+			return m, nil
+		}
 		switch msg.String() {
 		case "q", "ctrl+c":
 			return m, tea.Quit
+		case "i":
+			m.kbdItems = []string{"all keyboards"}
+			m.kbdCursor = 0
+			m.kbdOpen = true
+			return m, loadKeyboardsCmd()
 		case "t":
 			m.themeIdx = (m.themeIdx + 1) % len(draw.Themes)
 			m.saveConfig()
+		case "T":
+			m.themePrev = m.themeIdx
+			m.themeCursor = m.themeIdx
+			m.themeOpen = true
 		case "c":
 			m.colorIdx = (m.colorIdx + 1) % len(colorSlots)
 			m.saveConfig()
@@ -113,8 +216,57 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.saveConfig()
 		case "s":
 			m.minimal = !m.minimal
+			m.saveConfig()
 		case "r":
 			m.r.Reset()
+		case "+", "=":
+			if m.density == 0 {
+				m.density = 1
+			} else if m.density > 1 {
+				m.density--
+			}
+			m.saveConfig()
+		case "-", "_":
+			if m.density == 0 {
+				m.density = 3
+			} else if m.density < 4 {
+				m.density++
+			}
+			m.saveConfig()
+		case "?":
+			m.helpOpen = true
+		}
+		return m, nil
+
+	case kbdListMsg:
+		prevName := ""
+		if m.kbdCursor >= 0 && m.kbdCursor < len(m.kbdItems) {
+			prevName = m.kbdItems[m.kbdCursor]
+		}
+		m.kbdItems = msg.items
+		m.kbdCursor = 0
+		target := prevName
+		if target == "" {
+			target = m.baseCfg.Keyboard
+		}
+		if target == "" {
+			target = "all keyboards"
+		}
+		for idx, name := range m.kbdItems {
+			if name == target {
+				m.kbdCursor = idx
+				break
+			}
+		}
+		return m, nil
+
+	case kbdSwitchedMsg:
+		if msg.err != nil {
+			m.warn = draw.SanitizeText(msg.err.Error())
+		} else {
+			m.warn = ""
+			m.baseCfg.Keyboard = msg.sel
+			m.saveConfig()
 		}
 		return m, nil
 
@@ -122,9 +274,72 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.err == nil {
 			return m, nil
 		}
-		// a keyboard died or a save failed: show it instead of going quiet
+		// a keyboard died or a save failed: show it and schedule a reconnect check.
+		// a SYN_DROPPED notice is different: the reader resyncs by itself at the
+		// next SYN_REPORT, so restarting the device would only drop more input.
 		m.warn = draw.SanitizeText(msg.err.Error())
-		return m, waitErr(m.errs, m.done)
+		if errors.Is(msg.err, evdev.ErrDropped) {
+			return m, waitErr(m.errs, m.done)
+		}
+		return m, tea.Batch(waitErr(m.errs, m.done), reconnectCmd())
+
+	case reconnectMsg:
+		if m.evMgr != nil {
+			return m, switchKeyboardCmd(m.evMgr, m.baseCfg.Keyboard)
+		}
+		return m, nil
+
+	case watchMsg:
+		m.watchTick++
+		cmds := []tea.Cmd{watchCmd()}
+		if m.cfgPath != "" {
+			if st, err := os.Stat(m.cfgPath); err == nil && !st.ModTime().Equal(m.cfgMod) {
+				m.cfgMod = st.ModTime()
+				cmds = append(cmds, func() tea.Msg { return reloadCfgMsg{} })
+			}
+		}
+		// only scan /dev/input every 2s (8 x 250ms) so we don't hammer open/ioctl
+		if m.watchTick%8 == 0 {
+			if m.kbdOpen {
+				cmds = append(cmds, loadKeyboardsCmd())
+			} else if m.evMgr != nil {
+				cmds = append(cmds, syncDevicesCmd(m.evMgr, m.baseCfg.Keyboard))
+			}
+		}
+		return m, tea.Batch(cmds...)
+
+	case reloadCfgMsg:
+		if m.cfgPath != "" {
+			if cfg, err := config.Load(m.cfgPath); err == nil {
+				m.baseCfg = cfg
+				draw.RegisterCustomThemes(cfg.CustomThemes)
+				for i, th := range draw.Themes {
+					if th.Name == cfg.Theme {
+						m.themeIdx = i
+						break
+					}
+				}
+				if cfg.Color >= 0 && cfg.Color < len(colorSlots) {
+					m.colorIdx = cfg.Color
+				}
+				for i, mode := range draw.Modes {
+					if mode == cfg.Mode {
+						m.modeIdx = i
+						break
+					}
+				}
+				m.showWave = cfg.ShowWaveEnabled()
+				m.showActiveKPM = cfg.ShowActiveKPMEnabled()
+				// only override minimal when the file actually sets it, so a
+				// config without the field can't clobber the --minimal flag
+				if cfg.Minimal != nil {
+					m.minimal = *cfg.Minimal
+				}
+				m.density = cfg.Density
+				m.warn = ""
+			}
+		}
+		return m, nil
 
 	case hitMsg:
 		t := time.Time(msg)
@@ -147,12 +362,15 @@ func (m *model) saveConfig() {
 	}
 	sw := m.showWave
 	sak := m.showActiveKPM
+	min := m.minimal
 	cfg := m.baseCfg
 	cfg.Theme = draw.Themes[m.themeIdx].Name
 	cfg.Color = m.colorIdx
 	cfg.Mode = draw.Modes[m.modeIdx]
 	cfg.ShowWave = &sw
 	cfg.ShowActiveKPM = &sak
+	cfg.Minimal = &min
+	cfg.Density = m.density
 	if cfg.WaveTauMs == 0 {
 		cfg.WaveTauMs = config.DefaultWaveTauMs
 	}
@@ -169,7 +387,12 @@ func (m *model) saveConfig() {
 		cfg.FPS = m.fps
 	}
 	if err := config.Save(m.cfgPath, cfg); err != nil {
-		m.warn = fmt.Sprintf("couldn't save config (%v), theme changes won't stick", err)
+		m.warn = draw.SanitizeText(fmt.Sprintf("couldn't save config (%v), theme changes won't stick", err))
+		return
+	}
+	m.baseCfg = cfg
+	if st, err := os.Stat(m.cfgPath); err == nil {
+		m.cfgMod = st.ModTime()
 	}
 }
 
@@ -178,14 +401,190 @@ func (m model) View() tea.View {
 		Mode:          draw.Modes[m.modeIdx],
 		ShowWave:      m.showWave,
 		ShowActiveKPM: m.showActiveKPM,
+		Density:       m.density,
 	})
 	if m.warn != "" && m.w > 0 {
 		warn := draw.TruncateWidth(m.warn, m.w)
 		content += "\n" + lipgloss.NewStyle().Foreground(lipgloss.Color("#f9e2af")).Render(warn)
 	}
+	if m.helpOpen {
+		content = renderHelpPopup(m.themeIdx, colorSlots[m.colorIdx], m.w, m.h)
+	} else if m.themeOpen {
+		content = renderThemePopup(m.themeCursor, m.w, m.h)
+	} else if m.kbdOpen {
+		content = renderKeyboardPopup(m.kbdItems, m.kbdCursor, m.themeIdx, colorSlots[m.colorIdx], m.w, m.h)
+	}
 	v := tea.NewView(content)
 	v.AltScreen = true
 	return v
+}
+
+func loadKeyboardsCmd() tea.Cmd {
+	return func() tea.Msg {
+		return kbdListMsg{items: usableKeyboardNames()}
+	}
+}
+
+func switchKeyboardCmd(mgr *evdev.Manager, sel string) tea.Cmd {
+	return func() tea.Msg {
+		_, err := mgr.Switch(sel)
+		return kbdSwitchedMsg{sel: sel, err: err}
+	}
+}
+
+func syncDevicesCmd(mgr *evdev.Manager, sel string) tea.Cmd {
+	return func() tea.Msg {
+		changed, err := mgr.Sync(sel)
+		if !changed && err == nil {
+			return nil
+		}
+		return kbdSwitchedMsg{sel: sel, err: err}
+	}
+}
+
+func reconnectCmd() tea.Cmd {
+	return tea.Tick(2*time.Second, func(time.Time) tea.Msg {
+		return reconnectMsg{}
+	})
+}
+
+func usableKeyboardNames() []string {
+	out := []string{"all keyboards"}
+	seen := map[string]bool{"all keyboards": true}
+	for _, d := range evdev.ListDevices() {
+		if !d.Usable || d.Name == "" || seen[d.Name] {
+			continue
+		}
+		seen[d.Name] = true
+		out = append(out, d.Name)
+	}
+	return out
+}
+
+func renderHelpPopup(themeIdx, colorIdx, w, h int) string {
+	if w < 1 {
+		w = 1
+	}
+	if h < 1 {
+		h = 1
+	}
+	n := len(draw.Themes)
+	th := draw.Themes[((themeIdx%n)+n)%n]
+	var keyStyle, descStyle, boxStyle lipgloss.Style
+	if th.Name == "ansi" {
+		keyStyle = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.ANSIColor(colorIdx + 8))
+		descStyle = lipgloss.NewStyle().Foreground(lipgloss.ANSIColor(colorIdx))
+		boxStyle = lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(lipgloss.ANSIColor(colorIdx)).Padding(0, 1)
+	} else {
+		keyStyle = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color(th.Stops[4]))
+		descStyle = lipgloss.NewStyle().Foreground(lipgloss.Color(th.Stops[1]))
+		boxStyle = lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(lipgloss.Color(th.Stops[2])).Padding(0, 1)
+	}
+	entries := [][2]string{
+		{"i", "keyboards"},
+		{"t / T", "theme / picker"},
+		{"c", "ansi color"},
+		{"m", "mode"},
+		{"w", "wave overlay"},
+		{"s", "minimal"},
+		{"+ / -", "bar count"},
+		{"r", "reset stats"},
+		{"?", "close help"},
+		{"q", "quit"},
+	}
+	var b strings.Builder
+	for i, e := range entries {
+		if i > 0 {
+			b.WriteByte('\n')
+		}
+		b.WriteString(keyStyle.Render(fmt.Sprintf("%-6s", e[0])) + " " + descStyle.Render(e[1]))
+	}
+	return lipgloss.Place(w, h, lipgloss.Center, lipgloss.Center, boxStyle.Render(b.String()))
+}
+
+func renderThemePopup(cursor, w, h int) string {
+	if w < 1 {
+		w = 1
+	}
+	if h < 1 {
+		h = 1
+	}
+	maxRows := max(3, h-4)
+	start := 0
+	if cursor >= maxRows {
+		start = cursor - maxRows + 1
+	}
+	end := min(len(draw.Themes), start+maxRows)
+	var b strings.Builder
+	for i := start; i < end; i++ {
+		if i > start {
+			b.WriteByte('\n')
+		}
+		prefix := "  "
+		if i == cursor {
+			prefix = "> "
+		}
+		th := draw.Themes[i]
+		var swatch string
+		if th.Name == "ansi" {
+			dot := lipgloss.NewStyle().Foreground(lipgloss.ANSIColor(colorSlots[0])).Render("●")
+			swatch = dot + " " + dot + " " + dot
+		} else {
+			swatch = lipgloss.NewStyle().Foreground(lipgloss.Color(th.Stops[0])).Render("●") + " " +
+				lipgloss.NewStyle().Foreground(lipgloss.Color(th.Stops[2])).Render("●") + " " +
+				lipgloss.NewStyle().Foreground(lipgloss.Color(th.Stops[4])).Render("●")
+		}
+		name := draw.TruncateWidth(draw.SanitizeText(th.Name), max(1, w-10))
+		if i == cursor {
+			name = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#89b4fa")).Render(name)
+		}
+		b.WriteString(prefix + swatch + "  " + name)
+	}
+	box := lipgloss.NewStyle().
+		Border(lipgloss.RoundedBorder()).
+		BorderForeground(lipgloss.Color("#585b70")).
+		Padding(0, 1).
+		Render(b.String())
+	return lipgloss.Place(w, h, lipgloss.Center, lipgloss.Center, box)
+}
+
+func renderKeyboardPopup(items []string, cursor, themeIdx, colorIdx, w, h int) string {
+	if w < 1 {
+		w = 1
+	}
+	if h < 1 {
+		h = 1
+	}
+	n := len(draw.Themes)
+	th := draw.Themes[((themeIdx%n)+n)%n]
+	var selStyle, itemStyle, boxStyle lipgloss.Style
+	if th.Name == "ansi" {
+		selStyle = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.ANSIColor(colorIdx + 8))
+		itemStyle = lipgloss.NewStyle().Foreground(lipgloss.ANSIColor(colorIdx))
+		boxStyle = lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(lipgloss.ANSIColor(colorIdx)).Padding(0, 1)
+	} else {
+		selStyle = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color(th.Stops[4]))
+		itemStyle = lipgloss.NewStyle().Foreground(lipgloss.Color(th.Stops[1]))
+		boxStyle = lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(lipgloss.Color(th.Stops[2])).Padding(0, 1)
+	}
+	var b strings.Builder
+	for i, name := range items {
+		if i > 0 {
+			b.WriteByte('\n')
+		}
+		prefix := "  "
+		if i == cursor {
+			prefix = "> "
+		}
+		line := draw.TruncateWidth(prefix+draw.SanitizeText(name), max(1, w-4))
+		if i == cursor {
+			line = selStyle.Render(line)
+		} else {
+			line = itemStyle.Render(line)
+		}
+		b.WriteString(line)
+	}
+	return lipgloss.Place(w, h, lipgloss.Center, lipgloss.Center, boxStyle.Render(b.String()))
 }
 
 func runDemo(ch chan<- time.Time, done <-chan struct{}) {
@@ -391,21 +790,24 @@ func main() {
 	done := make(chan struct{})
 	defer close(done)
 
+	var evMgr *evdev.Manager
 	if *demo {
 		go runDemo(hits, done)
 	} else {
-		files, opened, warnings, err := evdev.Open(*device)
+		evMgr = evdev.NewManager(hits, errs)
+		defer evMgr.Close()
+		sel := *device
+		if sel == "" {
+			sel = cfg.Keyboard
+		}
+		warnings, err := evMgr.Switch(sel)
 		if err != nil {
 			printErr(err)
+			evMgr.Close()
 			os.Exit(1)
 		}
 		for _, w := range warnings {
 			printWarn(w)
-		}
-		for i, f := range files {
-			f := f
-			defer func() { _ = f.Close() }()
-			go evdev.Read(opened[i], f, hits, done, errs)
 		}
 	}
 
@@ -422,9 +824,11 @@ func main() {
 		showWave:      cfg.ShowWaveEnabled(),
 		showActiveKPM: cfg.ShowActiveKPMEnabled(),
 		fps:           fpsVal,
-		minimal:       *minimal,
+		minimal:       *minimal || cfg.MinimalEnabled(),
+		density:       cfg.Density,
 		cfgPath:       cfgPath,
 		baseCfg:       cfg,
+		evMgr:         evMgr,
 		now:           time.Now(),
 	}
 
@@ -436,9 +840,28 @@ func main() {
 	}
 
 	p := tea.NewProgram(m)
+	sighup := make(chan os.Signal, 1)
+	signal.Notify(sighup, syscall.SIGHUP)
+	defer signal.Stop(sighup)
+	go func() {
+		for {
+			select {
+			case <-sighup:
+				p.Send(reloadCfgMsg{})
+			case <-done:
+				return
+			}
+		}
+	}()
 	finalModel, err := p.Run()
 	if err != nil {
 		printErr(err)
+		// os.Exit skips the deferred cleanup, so stop the input producers
+		// explicitly before dying (single close: the defer will not run)
+		close(done)
+		if evMgr != nil {
+			evMgr.Close()
+		}
 		os.Exit(1)
 	}
 	if fm, ok := finalModel.(model); ok && fm.warn != "" {

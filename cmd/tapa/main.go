@@ -310,15 +310,18 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case reloadCfgMsg:
 		if m.cfgPath != "" {
-			if cfg, err := config.Load(m.cfgPath); err == nil {
+			if cfg, err := config.Load(m.cfgPath); err != nil {
+				// keep the last known good config running, but say so
+				m.warn = draw.SanitizeText(fmt.Sprintf("config reload failed (%v), keeping last known good", err))
+			} else {
 				m.baseCfg = cfg
+				prevName := themeNameAt(m.themeIdx)
 				draw.RegisterCustomThemes(cfg.CustomThemes)
-				for i, th := range draw.Themes {
-					if th.Name == cfg.Theme {
-						m.themeIdx = i
-						break
-					}
-				}
+				// resolve by name, not position: removing a custom theme
+				// shrinks the slice out from under a stale numeric index
+				m.themeIdx = resolveThemeIndex(cfg.Theme, prevName)
+				m.themeCursor = clampIndex(m.themeCursor, len(draw.Themes))
+				m.themePrev = clampIndex(m.themePrev, len(draw.Themes))
 				if cfg.Color >= 0 && cfg.Color < len(colorSlots) {
 					m.colorIdx = cfg.Color
 				}
@@ -356,6 +359,59 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+// themeNameAt, modeNameAt and colorSlotAt are bounds-safe accessors: indexes
+// can go stale when themes are removed at reload, and a panic in save/view
+// paths is never the right outcome for a config edit.
+func themeNameAt(idx int) string {
+	n := len(draw.Themes)
+	if n == 0 {
+		return ""
+	}
+	return draw.Themes[wrapIndex(idx, n)].Name
+}
+
+func modeNameAt(idx int) string {
+	n := len(draw.Modes)
+	if n == 0 {
+		return ""
+	}
+	return draw.Modes[wrapIndex(idx, n)]
+}
+
+func colorSlotAt(idx int) int {
+	return colorSlots[wrapIndex(idx, len(colorSlots))]
+}
+
+func wrapIndex(idx, n int) int {
+	return ((idx % n) + n) % n
+}
+
+func clampIndex(idx, n int) int {
+	if n <= 0 || idx < 0 {
+		return 0
+	}
+	if idx >= n {
+		return n - 1
+	}
+	return idx
+}
+
+// resolveThemeIndex finds want in the theme list, falling back to the
+// previously active theme, then to catppuccin, then to the first theme.
+func resolveThemeIndex(want, fallback string) int {
+	for _, name := range []string{want, fallback, "catppuccin"} {
+		if name == "" {
+			continue
+		}
+		for i, th := range draw.Themes {
+			if th.Name == name {
+				return i
+			}
+		}
+	}
+	return 0
+}
+
 func (m *model) saveConfig() {
 	if m.cfgPath == "" {
 		return
@@ -364,9 +420,9 @@ func (m *model) saveConfig() {
 	sak := m.showActiveKPM
 	min := m.minimal
 	cfg := m.baseCfg
-	cfg.Theme = draw.Themes[m.themeIdx].Name
-	cfg.Color = m.colorIdx
-	cfg.Mode = draw.Modes[m.modeIdx]
+	cfg.Theme = themeNameAt(m.themeIdx)
+	cfg.Color = clampIndex(m.colorIdx, len(colorSlots))
+	cfg.Mode = modeNameAt(m.modeIdx)
 	cfg.ShowWave = &sw
 	cfg.ShowActiveKPM = &sak
 	cfg.Minimal = &min
@@ -397,8 +453,8 @@ func (m *model) saveConfig() {
 }
 
 func (m model) View() tea.View {
-	content := draw.RenderWithOptions(m.r, m.now, m.w, m.h, m.themeIdx, colorSlots[m.colorIdx], m.minimal, draw.Options{
-		Mode:          draw.Modes[m.modeIdx],
+	content := draw.RenderWithOptions(m.r, m.now, m.w, m.h, m.themeIdx, colorSlotAt(m.colorIdx), m.minimal, draw.Options{
+		Mode:          modeNameAt(m.modeIdx),
 		ShowWave:      m.showWave,
 		ShowActiveKPM: m.showActiveKPM,
 		Density:       m.density,
@@ -408,11 +464,11 @@ func (m model) View() tea.View {
 		content += "\n" + lipgloss.NewStyle().Foreground(lipgloss.Color("#f9e2af")).Render(warn)
 	}
 	if m.helpOpen {
-		content = renderHelpPopup(m.themeIdx, colorSlots[m.colorIdx], m.w, m.h)
+		content = renderHelpPopup(m.themeIdx, colorSlotAt(m.colorIdx), m.w, m.h)
 	} else if m.themeOpen {
 		content = renderThemePopup(m.themeCursor, m.w, m.h)
 	} else if m.kbdOpen {
-		content = renderKeyboardPopup(m.kbdItems, m.kbdCursor, m.themeIdx, colorSlots[m.colorIdx], m.w, m.h)
+		content = renderKeyboardPopup(m.kbdItems, m.kbdCursor, m.themeIdx, colorSlotAt(m.colorIdx), m.w, m.h)
 	}
 	v := tea.NewView(content)
 	v.AltScreen = true

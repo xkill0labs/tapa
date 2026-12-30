@@ -1,6 +1,7 @@
 package config
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -129,5 +130,69 @@ func TestLoadInvalidJSON(t *testing.T) {
 	}
 	if _, err := Load(p); err == nil {
 		t.Fatal("expected error for invalid JSON, got nil")
+	}
+}
+
+func TestSaveRenameFailureCleansTemp(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "config.json")
+	// rename a regular file onto an existing directory must fail
+	if err := os.Mkdir(target, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := Save(target, Config{Theme: "nord"}); err == nil {
+		t.Fatal("expected Save to fail when the target is a directory")
+	}
+	leftovers, _ := filepath.Glob(filepath.Join(dir, ".config-*.tmp"))
+	if len(leftovers) != 0 {
+		t.Fatalf("temp files left behind after failed rename: %v", leftovers)
+	}
+}
+
+func TestLoadUnreadableFile(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores file permissions")
+	}
+	p := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(p, []byte(`{"theme":"nord"}`), 0o000); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(p)
+	if err == nil {
+		t.Fatal("expected error for unreadable config, got nil")
+	}
+	if cfg.Theme != "" {
+		t.Fatalf("unreadable load returned partial config %+v, want zero", cfg)
+	}
+}
+
+func TestLoadInvalidCustomThemeReturnsZero(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "config.json")
+	raw, _ := json.Marshal(map[string]any{"custom_themes": map[string][5]string{"bad\x1b[31mred": validStops}})
+	if err := os.WriteFile(p, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(p)
+	if err == nil {
+		t.Fatal("expected error for invalid custom theme color, got nil")
+	}
+	if cfg.Theme != "" || len(cfg.CustomThemes) != 0 {
+		t.Fatalf("invalid load returned partial config %+v, want zero", cfg)
+	}
+}
+
+func TestLoadControlCharThemeNameRejected(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "config.json")
+	// \u001b in the JSON string decodes to a raw ESC in the theme name
+	bad := `{"custom_themes":{"bad[31mred":["#111111","#222222","#333333","#444444","#555555"]}}`
+	if err := os.WriteFile(p, []byte(bad), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := Load(p)
+	if err == nil {
+		t.Fatal("expected rejection of control-char theme name, got nil")
+	}
+	if strings.Contains(err.Error(), "\x1b") {
+		t.Fatalf("validation error leaks raw ESC byte: %q", err.Error())
 	}
 }

@@ -168,8 +168,8 @@ func TestLoadUnreadableFile(t *testing.T) {
 
 func TestLoadInvalidCustomThemeReturnsZero(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "config.json")
-	raw, _ := json.Marshal(map[string]any{"custom_themes": map[string][5]string{"bad\x1b[31mred": validStops}})
-	if err := os.WriteFile(p, raw, 0o600); err != nil {
+	bad := `{"theme":"nord","custom_themes":{"bad":["#12","#222222","#333333","#444444","#555555"]}}`
+	if err := os.WriteFile(p, []byte(bad), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	cfg, err := Load(p)
@@ -184,8 +184,8 @@ func TestLoadInvalidCustomThemeReturnsZero(t *testing.T) {
 func TestLoadControlCharThemeNameRejected(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "config.json")
 	// \u001b in the JSON string decodes to a raw ESC in the theme name
-	bad := `{"custom_themes":{"bad[31mred":["#111111","#222222","#333333","#444444","#555555"]}}`
-	if err := os.WriteFile(p, []byte(bad), 0o600); err != nil {
+	raw, _ := json.Marshal(map[string]any{"custom_themes": map[string][5]string{"bad\x1b[31mred": validStops}})
+	if err := os.WriteFile(p, raw, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	_, err := Load(p)

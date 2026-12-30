@@ -76,6 +76,32 @@ func TestSanitizeText(t *testing.T) {
 	}
 }
 
+func TestRegisterCustomThemesRebuilds(t *testing.T) {
+	defer RegisterCustomThemes(nil)
+	stopsA := [5]string{"#111111", "#222222", "#333333", "#444444", "#555555"}
+	stopsB := [5]string{"#666666", "#777777", "#888888", "#999999", "#aaaaaa"}
+
+	RegisterCustomThemes(map[string][5]string{"zzcustom": stopsA, "aacustom": stopsB})
+	if len(Themes) != builtinThemeCount+2 {
+		t.Fatalf("got %d themes, want %d builtins + 2 customs", len(Themes), builtinThemeCount)
+	}
+	if Themes[builtinThemeCount].Name != "aacustom" || Themes[builtinThemeCount+1].Name != "zzcustom" {
+		t.Fatalf("customs not in sorted order after builtins: %v, %v", Themes[builtinThemeCount].Name, Themes[builtinThemeCount+1].Name)
+	}
+
+	// modifying a custom theme replaces its stops instead of being ignored
+	RegisterCustomThemes(map[string][5]string{"aacustom": stopsA, "zzcustom": stopsB})
+	if len(Themes) != builtinThemeCount+2 || Themes[builtinThemeCount].Stops != stopsA {
+		t.Fatalf("modified custom theme not applied: len=%d first custom=%+v", len(Themes), Themes[builtinThemeCount])
+	}
+
+	// removing every custom theme shrinks the list back to the built-ins
+	RegisterCustomThemes(nil)
+	if len(Themes) != builtinThemeCount {
+		t.Fatalf("got %d themes after clearing customs, want %d builtins", len(Themes), builtinThemeCount)
+	}
+}
+
 func TestRenderLineWidthsNeverExceedPane(t *testing.T) {
 	now := time.Now()
 	r := rhythm.New(16)

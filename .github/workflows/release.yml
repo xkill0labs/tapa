@@ -11,9 +11,9 @@ jobs:
   release:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
 
-      - uses: actions/setup-go@v7
+      - uses: actions/setup-go@v7.1.0
         with:
           go-version-file: go.mod
           cache: true
@@ -34,7 +34,7 @@ jobs:
           CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -ldflags="-s -w" -o dist/tapa-linux-arm64 ./cmd/tapa
           (cd dist && sha256sum tapa-* > checksums.txt)
 
-      - uses: softprops/action-gh-release@v3
+      - uses: softprops/action-gh-release@v3.1.1
         with:
           files: |
             dist/tapa-linux-amd64

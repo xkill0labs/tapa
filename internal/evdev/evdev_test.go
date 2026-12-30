@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -302,6 +303,25 @@ func TestReadSynDroppedResync(t *testing.T) {
 	}
 }
 
+func TestReadSynDroppedErrorIsSentinel(t *testing.T) {
+	r := &stepReader{steps: []readStep{
+		{data: makeEvent(0, 3, 0)}, // SYN_DROPPED
+	}}
+	ch := make(chan time.Time, 4)
+	errs := make(chan error, 4)
+	done := make(chan struct{})
+	defer close(done)
+
+	Read("kbd", r, ch, done, errs)
+	if len(errs) == 0 {
+		t.Fatal("expected a SYN_DROPPED report, got none")
+	}
+	err := <-errs
+	if !errors.Is(err, ErrDropped) {
+		t.Fatalf("SYN_DROPPED error %v does not wrap ErrDropped", err)
+	}
+}
+
 type blockingPartialReader struct {
 	first    []byte
 	released chan struct{}
@@ -362,4 +382,30 @@ func TestReadGivesUpOnEmptyReads(t *testing.T) {
 	if len(errs) != 1 || !strings.Contains((<-errs).Error(), "no data") {
 		t.Fatalf("expected one no-data report, errs=%v", errs)
 	}
+}
+
+// TestManagerConcurrentOps hammers Switch/Sync from several goroutines at
+// once, the way concurrent bubbletea commands can. The point is the race
+// detector and freedom from deadlock/panic; on machines without usable
+// keyboards every call simply takes the error path, which still exercises
+// the serialized stop/open generations.
+func TestManagerConcurrentOps(t *testing.T) {
+	hits := make(chan time.Time, 256)
+	errs := make(chan error, 256)
+	mgr := NewManager(hits, errs)
+	defer mgr.Close()
+
+	var wg sync.WaitGroup
+	for g := 0; g < 4; g++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < 10; i++ {
+				_, _ = mgr.Switch("")
+				_, _ = mgr.Sync("")
+				_, _ = mgr.Sync("all")
+			}
+		}()
+	}
+	wg.Wait()
 }

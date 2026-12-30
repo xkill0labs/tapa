@@ -14,6 +14,11 @@ import (
 	"unsafe"
 )
 
+// ErrDropped reports that the kernel input queue overflowed and events were
+// lost (SYN_DROPPED). It is non-fatal: the reader resyncs at the next
+// SYN_REPORT on its own, so callers should not tear down the device for it.
+var ErrDropped = errors.New("input events dropped (SYN_DROPPED)")
+
 // 64-bit linux struct input_event: sec(8) + usec(8) + type(2) + code(2) + value(4)
 const EventSize = 24
 
@@ -369,7 +374,7 @@ func Read(name string, f io.Reader, ch chan<- time.Time, done <-chan struct{}, e
 			desync = true
 			clear(buf)
 			select {
-			case errs <- fmt.Errorf("%s: input events dropped (SYN_DROPPED)", name):
+			case errs <- fmt.Errorf("%s: %w", name, ErrDropped):
 			default:
 			}
 			continue

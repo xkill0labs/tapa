@@ -152,16 +152,16 @@ func parseOSC4(resp string) (uint8, uint8, uint8, bool) {
 	return r, g, b, true
 }
 
-// parsechannel converts a 2-digit or 4-digit hex channel into an 8-bit value.
+// parsechannel converts a 2- to 4-digit hex channel into an 8-bit value by
+// scaling against the maximum for its digit count (3-digit values like
+// "f00" are 12-bit: scale, don't truncate).
 func parseChannel(s string) (uint8, bool) {
 	v, err := strconv.ParseUint(s, 16, 16)
 	if err != nil {
 		return 0, false
 	}
-	if len(s) == 4 {
-		return uint8(v >> 8), true
-	}
-	return uint8(v), true
+	max := uint64((1 << (4 * len(s))) - 1)
+	return uint8(v * 255 / max), true
 }
 
 // buildrampsfromrgb builds a smooth 5-stop same-hue dark-to-light gradient

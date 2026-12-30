@@ -69,6 +69,15 @@ func TestPrewarmCachesAndQueryIsCacheOnly(t *testing.T) {
 	}
 }
 
+func TestParseOSC4ThreeDigitChannels(t *testing.T) {
+	// 3-digit hex channels are 12-bit values and must be scaled to 8-bit,
+	// not truncated to their low byte.
+	r, g, b, ok := parseOSC4("\x1b]4;6;rgb:fff/800/000\x07")
+	if !ok || r != 255 || g != 127 || b != 0 {
+		t.Fatalf("parseOSC4 3-digit got (%d,%d,%d,%v), want (255,127,0,true)", r, g, b, ok)
+	}
+}
+
 func TestQueryANSIColorMiss(t *testing.T) {
 	clearANSICache(43)
 	if _, _, _, ok := queryANSIColor(43); ok {

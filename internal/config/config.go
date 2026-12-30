@@ -3,11 +3,13 @@ package config
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"syscall"
 	"unicode"
 	"unicode/utf8"
 )
@@ -230,10 +232,22 @@ func Save(path string, cfg Config) error {
 	if err := os.Rename(tmpPath, path); err != nil {
 		return fmt.Errorf("rename config into place: %w", err)
 	}
-	if d, err := os.Open(dir); err == nil {
-		_ = d.Sync()
-		_ = d.Close()
-	}
 	ok = true
+	// sync the directory so the rename itself survives a crash, not just
+	// the file contents (already fsynced above). filesystems that cannot
+	// sync directories report EINVAL, which is harmless and not worth
+	// failing the save over; anything else is real and gets reported.
+	if err := syncDir(dir); err != nil && !errors.Is(err, syscall.EINVAL) {
+		return fmt.Errorf("sync config dir: %w", err)
+	}
 	return nil
+}
+
+func syncDir(dir string) error {
+	f, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = f.Close() }()
+	return f.Sync()
 }

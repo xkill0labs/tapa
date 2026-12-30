@@ -149,13 +149,13 @@ if the config file is broken or can't be written, tapa warns you and starts fres
 
 ## performance
 
-measured with `go test -bench=. -benchmem` on an i5-1235u (`linux/amd64`):
+measured with `go test -bench=. -benchmem` on an i5-1235u (`linux/amd64`), medians of 3 runs:
 
-- **physics tick:** `645 ns/op`, `0 allocs/op`
-- **kpm window:** `218 ns/op`, `0 allocs/op`
-- **key press:** `19.9 µs/op`, `0 allocs/op`
-- **frame render (80x12):** `77 µs/op`
-- **live (`--demo` at 60fps):** `~13 MB` ram (`13324 KB` rss), `~1.4%` cpu
+- **physics tick (`BenchmarkTick`):** `~570 ns/op`, `0 allocs/op`
+- **kpm window (`BenchmarkKPM`):** `~250 ns/op`, `0 allocs/op`
+- **key press (`BenchmarkTap`):** `~18 µs/op`, `0 allocs/op`
+- **frame render (`BenchmarkRenderBars`, 80x12):** `~79 µs/op` (waveform ~75 µs, mirrored ~80 µs)
+- **live (`--demo` at 60fps, 80x24, steady state):** `~14 MB` ram (rss), `~6%` cpu of one core
 
 ## a small linux caveat
 

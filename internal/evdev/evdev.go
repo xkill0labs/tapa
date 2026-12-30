@@ -329,8 +329,74 @@ func Read(name string, f io.Reader, ch chan<- time.Time, done <-chan struct{}, e
 	offset := 0
 	desync := false
 	emptyReads := 0
+	// readers on real device files poll a short read deadline so shutdown
+	// can interrupt a blocked Read within one poll interval instead of
+	// relying on Close() from another goroutine, which does not reliably
+	// unblock a character-device read. readers without deadline support
+	// (buffers, pipes in tests) keep the plain blocking loop.
+	// real device files are read via select(2) readiness polling + raw
+	// syscall.Read: os.File deadlines only work on netpoller-registered
+	// fds, and evdev fds are effectively invisible to the runtime poller
+	// (deadline silently ignored, Close does not unblock a blocked read,
+	// and toggling O_NONBLOCK behind the poller's back does not stick).
+	// select(2) with a short timeout is kernel truth for evdev and pipes
+	// alike: poll, check done, read only when readable. the poll cadence
+	// is the shutdown guarantee the manager's unbounded wait relies on.
+	fileFd := -1
+	if osf, ok := f.(*os.File); ok {
+		fileFd = int(osf.Fd())
+	}
+	deadliner, canDeadline := f.(interface{ SetReadDeadline(time.Time) error })
+	if fileFd >= 0 {
+		canDeadline = false
+	} else if canDeadline && deadliner.SetReadDeadline(time.Time{}) != nil {
+		canDeadline = false
+	}
 	for {
-		n, err := f.Read(buf[offset:])
+		if canDeadline {
+			_ = deadliner.SetReadDeadline(time.Now().Add(50 * time.Millisecond))
+			select {
+			case <-done:
+				return
+			default:
+			}
+		}
+		var n int
+		var err error
+		if fileFd >= 0 {
+			for {
+				select {
+				case <-done:
+					clear(buf)
+					return
+				default:
+				}
+				var rfds syscall.FdSet
+				rfds.Bits[fileFd/64] |= 1 << (uint(fileFd) % 64)
+				tv := syscall.NsecToTimeval(int64(5 * time.Millisecond))
+				ready, serr := syscall.Select(fileFd+1, &rfds, nil, nil, &tv)
+				if serr != nil {
+					if errors.Is(serr, syscall.EINTR) {
+						continue
+					}
+					err = serr
+					break
+				}
+				if ready == 0 {
+					continue
+				}
+				n, err = syscall.Read(fileFd, buf[offset:])
+				if errors.Is(err, syscall.EAGAIN) {
+					continue // spurious wakeup: poll again
+				}
+				if n == 0 && err == nil {
+					err = io.EOF // raw reads report EOF as (0, nil)
+				}
+				break
+			}
+		} else {
+			n, err = f.Read(buf[offset:])
+		}
 		if n > 0 {
 			offset += n
 			emptyReads = 0
@@ -346,7 +412,13 @@ func Read(name string, f io.Reader, ch chan<- time.Time, done <-chan struct{}, e
 			}
 		}
 		if offset < EventSize {
-			if err == nil || errors.Is(err, syscall.EINTR) {
+			if err == nil || errors.Is(err, syscall.EINTR) ||
+				(canDeadline && errors.Is(err, os.ErrDeadlineExceeded)) {
+				select {
+				case <-done:
+					return
+				default:
+				}
 				continue
 			}
 			clear(buf)

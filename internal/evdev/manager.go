@@ -89,25 +89,30 @@ func (m *Manager) stop() {
 	m.cancel = nil
 	m.files = nil
 	m.paths = nil
+	m.current = ""
 	m.mu.Unlock()
 
 	if cancel != nil {
 		cancel()
-	}
-	for _, f := range files {
-		_ = f.Close()
 	}
 	done := make(chan struct{})
 	go func() {
 		m.wg.Wait()
 		close(done)
 	}()
-	// bounded wait on purpose: readers unblock on cancel+close, but a wedged
-	// reader must not hang shutdown or switching forever. Anything still
-	// alive after the timeout exits on its own at its next done/fd touch.
-	select {
-	case <-done:
-	case <-time.After(50 * time.Millisecond):
+	// wait without an arbitrary timeout, and close only after readers
+	// exit: every reader polls its context at <=50ms cadence (nonblocking
+	// raw reads on device files, see Read) and selects on done when
+	// sending, so cancel alone guarantees exit within one poll interval.
+	// closing first would not unblock a syscall read anyway, and closing
+	// early risks fd reuse: a still-polling reader could read from the
+	// next generation's device if the kernel hands out the same number.
+	// returning early would report a completed shutdown while a
+	// goroutine is still alive and could deliver stale events into the
+	// next generation.
+	<-done
+	for _, f := range files {
+		_ = f.Close()
 	}
 }
 

@@ -18,10 +18,11 @@
 - input producers are now stopped explicitly on the program-error exit path instead of relying on deferred cleanup that `os.Exit` skips
 - added `fsync` on temp config files and parent directory after atomic rename
 - added benchmarks (`BenchmarkTap`, `BenchmarkTick`, `BenchmarkKPM`, `BenchmarkRender*`), fuzz tests (`FuzzParseEvent`, `FuzzConfigLoad`), and popup tests
-- made evdev shutdown deterministic in fact: device readers poll readiness with `select(2)` and check cancellation every few ms, so manager shutdown/switching waits for readers to actually exit instead of abandoning them after a 50ms timeout
+- made evdev shutdown deterministic in fact: device readers poll readiness with `poll(2)` and check cancellation every few ms, so manager shutdown/switching waits for readers to actually exit instead of abandoning them after a 50ms timeout
 - theme reload now resolves the active theme by name (removed custom themes fall back safely instead of pointing at whatever slid into the stale index), picker cursors are clamped on reload, and save/view indexing is bounds-safe
 - config validation rejects custom theme names with control characters or over 32 characters, startup warnings/errors are sanitized before printing, and directory sync failures (other than unsupported filesystems) are reported instead of swallowed
 - ci now builds the nix flake alongside the go checks, and all workflow actions bumped to their latest releases (checkout v7.0.1, setup-go v7.1.0, action-gh-release v3.1.1, nix-installer-action v23)
+- slimmed the demo gif from 36mb to 12mb (palette + resize + lossy, same demo)
 
 ## v0.4.0
 

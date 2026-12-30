@@ -43,6 +43,17 @@ type Config struct {
 	Sensitivity       float64              `json:"sensitivity"`
 	FPS               int                  `json:"fps"`
 	CustomThemes      map[string][5]string `json:"custom_themes,omitempty"`
+	Keyboard          string               `json:"keyboard,omitempty"`
+	Minimal           *bool                `json:"minimal,omitempty"`
+	Density           int                  `json:"density,omitempty"`
+}
+
+// MinimalEnabled returns whether minimal mode (no footer) is enabled (default false).
+func (c Config) MinimalEnabled() bool {
+	if c.Minimal == nil {
+		return false
+	}
+	return *c.Minimal
 }
 
 // showwaveenabled returns whether the rolling waveform overlay is enabled (default false).
@@ -66,6 +77,11 @@ func (c Config) ShowActiveKPMEnabled() bool {
 func (c *Config) Validate() error {
 	if c.Color < 0 || c.Color > 6 {
 		c.Color = 0
+	}
+	if c.Density < 0 {
+		c.Density = 0
+	} else if c.Density > 4 {
+		c.Density = 4
 	}
 	if c.Mode != "" {
 		c.Mode = strings.ToLower(strings.TrimSpace(c.Mode))
@@ -204,11 +220,19 @@ func Save(path string, cfg Config) error {
 		_ = tmp.Close()
 		return fmt.Errorf("chmod config: %w", err)
 	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("sync config: %w", err)
+	}
 	if err := tmp.Close(); err != nil {
 		return fmt.Errorf("close config: %w", err)
 	}
 	if err := os.Rename(tmpPath, path); err != nil {
 		return fmt.Errorf("rename config into place: %w", err)
+	}
+	if d, err := os.Open(dir); err == nil {
+		_ = d.Sync()
+		_ = d.Close()
 	}
 	ok = true
 	return nil

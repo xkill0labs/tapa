@@ -10,9 +10,19 @@
       forAllSystems = nixpkgs.lib.genAttrs systems;
     in
     {
-      packages = forAllSystems (system: {
-        default = nixpkgs.legacyPackages.${system}.callPackage
+      packages = forAllSystems (system: let
+        tapa = nixpkgs.legacyPackages.${system}.callPackage
           ./package/nix/package.nix { };
+      in {
+        inherit tapa;
+        default = tapa;
+      });
+
+      apps = forAllSystems (system: {
+        default = {
+          type = "app";
+          program = "${self.packages.${system}.tapa}/bin/tapa";
+        };
       });
     };
 }

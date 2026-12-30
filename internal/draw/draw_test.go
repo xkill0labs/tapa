@@ -108,3 +108,45 @@ func TestOneColumnRender(t *testing.T) {
 		}
 	}
 }
+
+func TestRegisterCustomThemesReplace(t *testing.T) {
+	// other tests assert len(Themes) == 20; always restore the built-ins
+	defer RegisterCustomThemes(nil)
+	stops := [5]string{"#111111", "#222222", "#333333", "#444444", "#555555"}
+
+	RegisterCustomThemes(map[string][5]string{"aaa-custom": stops})
+	if len(Themes) != 21 {
+		t.Fatalf("after registering one custom theme: got %d themes, want 21", len(Themes))
+	}
+	RegisterCustomThemes(map[string][5]string{"bbb-custom": stops})
+	if len(Themes) != 21 {
+		t.Fatalf("after replacing customs: got %d themes, want 21", len(Themes))
+	}
+	for _, th := range Themes {
+		if th.Name == "aaa-custom" {
+			t.Fatal("custom theme removed from config is still registered")
+		}
+	}
+	RegisterCustomThemes(nil)
+	if len(Themes) != 20 {
+		t.Fatalf("after clearing customs: got %d themes, want 20 built-ins", len(Themes))
+	}
+}
+
+func TestBarsWithDensity(t *testing.T) {
+	now := time.Now()
+	r := rhythm.New(16)
+	r.Tap(now)
+	r.Tick(now)
+	for d := 0; d <= 4; d++ {
+		rows := BarsWithDensity(r.Bins, 40, 6, d)
+		if len(rows) != 6 {
+			t.Fatalf("density=%d: got %d rows, want 6", d, len(rows))
+		}
+		for y, row := range rows {
+			if len([]rune(row)) > 40 {
+				t.Fatalf("density=%d row %d overflowed width 40: got %d", d, y, len([]rune(row)))
+			}
+		}
+	}
+}

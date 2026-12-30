@@ -67,6 +67,7 @@ type Options struct {
 	Mode          string
 	ShowWave      bool
 	ShowActiveKPM bool
+	Density       int
 }
 
 // sanitizetext strips control characters so untrusted device or theme names
@@ -84,12 +85,17 @@ func SanitizeText(s string) string {
 
 // registercustomthemes appends validated custom themes to themes in sorted
 // order, skipping empty, control-only, or colliding names.
+// builtinThemeCount is the number of built-in themes Themes is seeded with.
+var builtinThemeCount = len(Themes)
+
+// registercustomthemes rebuilds Themes from the built-ins plus the given
+// customs (sorted, skipping empty, control-only, or colliding names), so a
+// theme removed from the config disappears on reload instead of lingering
+// in the cycle until restart.
 func RegisterCustomThemes(custom map[string][5]string) {
-	if len(custom) == 0 {
-		return
-	}
-	existing := make(map[string]bool, len(Themes))
-	for _, th := range Themes {
+	themes := append([]Theme(nil), Themes[:builtinThemeCount]...)
+	existing := make(map[string]bool, len(themes))
+	for _, th := range themes {
 		existing[th.Name] = true
 	}
 	names := make([]string, 0, len(custom))
@@ -102,9 +108,10 @@ func RegisterCustomThemes(custom map[string][5]string) {
 		if name == "" || existing[name] {
 			continue
 		}
-		Themes = append(Themes, Theme{Name: name, Stops: custom[rawName]})
+		themes = append(themes, Theme{Name: name, Stops: custom[rawName]})
 		existing[name] = true
 	}
+	Themes = themes
 }
 
 // truncatewidth truncates s so its terminal display-cell width does not exceed maxw.
@@ -162,14 +169,13 @@ func RenderWithOptions(r *rhythm.State, now time.Time, w, h int, themeIdx, color
 			rows = Waveform(r.Bins, w, waveH)
 		}
 	case "mirrored":
-		rows = MirroredBars(r.Bins, w, waveH)
+		rows = MirroredBarsWithDensity(r.Bins, w, waveH, opts.Density)
 	default:
-		rows = Bars(r.Bins, w, waveH)
+		rows = BarsWithDensity(r.Bins, w, waveH, opts.Density)
 	}
 
 	// build high-resolution braille rolling-average waveform overlay for classic bars mode.
 	var waveBraille [][]rune
-	var waveStyle lipgloss.Style
 	showOverlay := opts.ShowWave && opts.Mode != "waveform" && opts.Mode != "mirrored" && waveH >= 2 && len(r.Wave) > 0
 	if showOverlay {
 		var dotBits = [2][4]rune{
@@ -211,11 +217,6 @@ func RenderWithOptions(r *rhythm.State, now time.Time, w, h int, themeIdx, color
 			}
 			prevY = sy
 		}
-		if th.Name == "ansi" {
-			waveStyle = lipgloss.NewStyle().Faint(true).Foreground(lipgloss.ANSIColor(colorIdx + 8))
-		} else {
-			waveStyle = lipgloss.NewStyle().Foreground(lipgloss.Color(th.Stops[len(th.Stops)-1])).Faint(true)
-		}
 	}
 
 	var b strings.Builder
@@ -234,7 +235,7 @@ func RenderWithOptions(r *rhythm.State, now time.Time, w, h int, themeIdx, color
 		var rowBuf strings.Builder
 		for x, ch := range runes {
 			if y < len(waveBraille) && x < len(waveBraille[y]) && waveBraille[y][x] != 0 && ch == ' ' {
-				rowBuf.WriteString(waveStyle.Render(string(0x2800 + waveBraille[y][x])))
+				rowBuf.WriteString(styles[y].Render(string(0x2800 + waveBraille[y][x])))
 			} else {
 				rowBuf.WriteString(styles[y].Render(string(ch)))
 			}
@@ -342,29 +343,8 @@ func Waveform(bins []float64, w, h int) []string {
 		if sy >= subH {
 			sy = subH - 1
 		}
-		span := float64(max(1, subH-1-sy))
 		for ry := sy; ry < subH; ry++ {
-			depth := float64(ry-sy) / span // 0 at crest, 1 at bottom
-			switch {
-			case ry-sy <= 1:
-				// solid bright crest along the top edge.
-				setDot(sx, ry)
-			case depth < 0.35:
-				// dense shading right beneath the crest.
-				if (sx+ry)%2 == 0 || (sx%3 != 0) {
-					setDot(sx, ry)
-				}
-			case depth < 0.70:
-				// medium checkerboard dither.
-				if (sx+ry)%2 == 0 {
-					setDot(sx, ry)
-				}
-			default:
-				// light stipple near the baseline.
-				if sx%2 == 0 && ry%2 == 0 {
-					setDot(sx, ry)
-				}
-			}
+			setDot(sx, ry)
 		}
 	}
 
@@ -405,17 +385,25 @@ func sampleSmooth(bins []float64, i, total int) float64 {
 // and below the vertical center using eighth blocks on top and half/full blocks
 // on the bottom.
 func MirroredBars(bins []float64, w, h int) []string {
+	return MirroredBarsWithDensity(bins, w, h, 0)
+}
+
+func MirroredBarsWithDensity(bins []float64, w, h, density int) []string {
 	if w <= 0 || h <= 0 {
 		return nil
 	}
 	if h == 1 {
-		return Bars(bins, w, 1)
+		return BarsWithDensity(bins, w, 1, density)
 	}
 
 	levels := len(barGlyphs) - 1
 	bw := barWidth
-	numBars := (w + barSpacing) / barStride
-	if w < barWidth {
+	if density > 0 {
+		bw = density
+	}
+	stride := bw + barSpacing
+	numBars := (w + barSpacing) / stride
+	if w < bw {
 		bw = w
 		numBars = 1
 	} else if numBars < 1 {
@@ -484,16 +472,17 @@ func MirroredBars(bins []float64, w, h int) []string {
 func makeRowStyles(th Theme, colorIdx, h int) []lipgloss.Style {
 	out := make([]lipgloss.Style, h)
 	for y := 0; y < h; y++ {
-		ratio := float64(h-1-y) / math.Max(1.0, float64(h-1))
+		base := float64(h-1-y) / math.Max(1.0, float64(h-1))
 		if th.Name == "ansi" {
 			if r, g, b, ok := queryANSIColor(colorIdx); ok {
 				ramp := buildRampFromRGB(r, g, b)
-				out[y] = lipgloss.NewStyle().Foreground(lipgloss.Color(lerpTheme(ramp, ratio)))
+				out[y] = lipgloss.NewStyle().Foreground(lipgloss.Color(lerpTheme(ramp, base)))
 			} else {
 				out[y] = lipgloss.NewStyle().Foreground(lipgloss.ANSIColor(colorIdx))
 			}
 			continue
 		}
+		ratio := math.Pow(base, 0.75)
 		out[y] = lipgloss.NewStyle().Foreground(lipgloss.Color(lerpTheme(th.Stops, ratio)))
 	}
 	return out
@@ -540,10 +529,19 @@ func parseHex(s string) (uint8, uint8, uint8) {
 
 // bars auto-fits cava-style spaced block bars into w columns and h rows.
 func Bars(bins []float64, w, h int) []string {
+	return BarsWithDensity(bins, w, h, 0)
+}
+
+func BarsWithDensity(bins []float64, w, h, density int) []string {
 	levels := len(barGlyphs) - 1
 	bw := barWidth
-	numBars := (w + barSpacing) / barStride
-	if w < barWidth {
+	if density > 0 {
+		// density 1..4 maps bar width from 1 (most bars) to 4 (chunky bars)
+		bw = density
+	}
+	stride := bw + barSpacing
+	numBars := (w + barSpacing) / stride
+	if w < bw {
 		bw = w
 		numBars = 1
 	} else if numBars < 1 {

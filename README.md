@@ -103,7 +103,7 @@ or with `just` (if you have it): `just install` puts `tapa` in your `GOPATH/bin`
 
 ## keyboard shortcuts
 
-- `i` open keyboard selector (saved automatically)
+- `i` open keyboard selector (only the keyboard name is saved, nothing else about the device)
 - `?` toggle minimal help popup
 - `+` / `-` increase or decrease bar count (saved as `density`)
 - `SIGHUP` (`pkill -HUP tapa`) reloads `~/.config/tapa/config.json` live

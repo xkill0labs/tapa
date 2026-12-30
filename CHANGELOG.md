@@ -1,5 +1,24 @@
 # changelog
 
+## v0.5.0
+
+- added `T` theme picker popup with scrolling, spaced 3-circle gradient swatches, and live preview (`enter` saves, `esc` restores)
+- colored the `?` help popup and `i` keyboard selector popup with the active theme palette
+- added `+`/`-` bar count control (`density` in `config.json`, works in `bars` and `mirrored`) and `?` minimal help popup
+- added `SIGHUP` live config reload (useful for `pywal`/`matugen` theme hooks)
+- added automatic 2s keyboard reconnect on USB unplug/replug
+- added minimal interactive keyboard selector (`i` key, arrow/`j`/`k` navigation, `enter` to switch, `esc` to cancel)
+- added `evdev.Manager` for safe, leak-free runtime keyboard switching and deterministic shutdown (serialized `Switch`/`Sync`/`Close`)
+- persisted selected keyboard name (`keyboard`) and `minimal` setting in `~/.config/tapa/config.json`
+- fixed the `s` (minimal) toggle not saving to `config.json`, and live reloads without the field no longer clobber `--minimal`
+- `SYN_DROPPED` notices (kernel queue overflow) no longer trigger a full keyboard restart two seconds later; the reader resyncs itself, and real disconnects still reconnect
+- fixed OSC 4 channel parsing truncating 3-digit hex values (e.g. `f00`) instead of scaling them to 8-bit
+- custom themes removed from `config.json` now disappear on live reload instead of lingering in the theme cycle until restart
+- clamped popup rendering to a minimum 1x1 pane so zero-size terminals can't produce malformed frames
+- input producers are now stopped explicitly on the program-error exit path instead of relying on deferred cleanup that `os.Exit` skips
+- added `fsync` on temp config files and parent directory after atomic rename
+- added benchmarks (`BenchmarkTap`, `BenchmarkTick`, `BenchmarkKPM`, `BenchmarkRender*`), fuzz tests (`FuzzParseEvent`, `FuzzConfigLoad`), and popup tests
+
 ## v0.4.0
 
 - added rolling-average braille waveform overlay on top of classic bars (`w` to toggle, configurable `wave_tau_ms`)

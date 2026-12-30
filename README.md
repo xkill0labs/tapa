@@ -73,6 +73,8 @@ cd tapa
 go build -o tapa ./cmd/tapa
 ```
 
+or with `just` (if you have it): `just install` puts `tapa` in your `GOPATH/bin` (usually `~/go/bin`, make sure that's on your PATH), and there's also `just build`, `just demo`, `just test`, `just lint`, `just gen-demo`.
+
 ## running it
 
 ```sh
@@ -101,7 +103,12 @@ go build -o tapa ./cmd/tapa
 
 ## keyboard shortcuts
 
+- `i` open keyboard selector (saved automatically)
+- `?` toggle minimal help popup
+- `+` / `-` increase or decrease bar count (saved as `density`)
+- `SIGHUP` (`pkill -HUP tapa`) reloads `~/.config/tapa/config.json` live
 - `t` switch themes (saved automatically, see the config note)
+- `T` open theme picker popup (live preview, `enter` to save, `esc` to cancel)
 - `c` switch terminal colours (ansi theme, saved automatically)
 - `m` cycle visualization mode (`bars`, `waveform`, `mirrored`)
 - `w` toggle rolling-average waveform overlay
@@ -120,6 +127,7 @@ your preferences live in `config.json` inside your XDG config directory (`$XDG_C
   "mode": "bars",
   "show_wave": true,
   "show_active_kpm": true,
+  "minimal": false,
   "wave_tau_ms": 1200,
   "active_threshold_ms": 2000,
   "decay": 0.92,
@@ -138,6 +146,16 @@ your preferences live in `config.json` inside your XDG config directory (`$XDG_C
 - `fps`: frame rate (`10`–`120`, default `60`).
 
 if the config file is broken or can't be written, tapa warns you and starts fresh instead of crashing. the config dir and file are kept owner-only (`0700`/`0600`) even if the directory already existed, and custom theme names with control characters or more than 32 characters are rejected.
+
+## performance
+
+measured with `go test -bench=. -benchmem` on an i5-1235u (`linux/amd64`):
+
+- **physics tick:** `645 ns/op`, `0 allocs/op`
+- **kpm window:** `218 ns/op`, `0 allocs/op`
+- **key press:** `19.9 µs/op`, `0 allocs/op`
+- **frame render (80x12):** `77 µs/op`
+- **live (`--demo` at 60fps):** `~13 MB` ram (`13324 KB` rss), `~1.4%` cpu
 
 ## a small linux caveat
 

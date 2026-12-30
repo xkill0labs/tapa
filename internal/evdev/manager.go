@@ -22,6 +22,9 @@ type Manager struct {
 	paths   []string
 	wg      sync.WaitGroup
 	current string
+	// openFn opens devices for a selection; nil means Open. tests swap in
+	// pipe-backed fakes so switching can be stress-tested without hardware.
+	openFn func(path string) ([]*os.File, []string, []error, error)
 }
 
 // NewManager creates an input manager that sends key-press timestamps to hits
@@ -45,13 +48,17 @@ func (m *Manager) Switch(selection string) (warnings []error, err error) {
 func (m *Manager) switchLocked(selection string) (warnings []error, err error) {
 	m.stop()
 
+	open := m.openFn
+	if open == nil {
+		open = Open
+	}
 	var files []*os.File
 	var opened []string
 	if selection == "" || selection == "all" {
-		files, opened, warnings, err = Open("")
+		files, opened, warnings, err = open("")
 	} else {
 		path := resolveSelection(selection)
-		files, opened, warnings, err = Open(path)
+		files, opened, warnings, err = open(path)
 	}
 	if err != nil {
 		return warnings, err

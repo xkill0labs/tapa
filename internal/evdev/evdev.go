@@ -12,6 +12,8 @@ import (
 	"syscall"
 	"time"
 	"unsafe"
+
+	"golang.org/x/sys/unix"
 )
 
 // ErrDropped reports that the kernel input queue overflowed and events were
@@ -334,14 +336,15 @@ func Read(name string, f io.Reader, ch chan<- time.Time, done <-chan struct{}, e
 	// relying on Close() from another goroutine, which does not reliably
 	// unblock a character-device read. readers without deadline support
 	// (buffers, pipes in tests) keep the plain blocking loop.
-	// real device files are read via select(2) readiness polling + raw
-	// syscall.Read: os.File deadlines only work on netpoller-registered
-	// fds, and evdev fds are effectively invisible to the runtime poller
-	// (deadline silently ignored, Close does not unblock a blocked read,
-	// and toggling O_NONBLOCK behind the poller's back does not stick).
-	// select(2) with a short timeout is kernel truth for evdev and pipes
-	// alike: poll, check done, read only when readable. the poll cadence
-	// is the shutdown guarantee the manager's unbounded wait relies on.
+	// real device files are read via poll(2) readiness + raw syscall.Read:
+	// os.File deadlines only work on netpoller-registered fds, and evdev
+	// fds are effectively invisible to the runtime poller (deadline silently
+	// ignored, Close does not unblock a blocked read, and toggling
+	// O_NONBLOCK behind the poller's back does not stick). poll(2) with a
+	// short timeout is kernel truth for evdev and pipes alike, and unlike
+	// select(2) it has no FD_SETSIZE ceiling on the descriptor number.
+	// the poll cadence is the shutdown guarantee the manager's unbounded
+	// wait relies on.
 	fileFd := -1
 	if osf, ok := f.(*os.File); ok {
 		fileFd = int(osf.Fd())
@@ -371,10 +374,7 @@ func Read(name string, f io.Reader, ch chan<- time.Time, done <-chan struct{}, e
 					return
 				default:
 				}
-				var rfds syscall.FdSet
-				rfds.Bits[fileFd/64] |= 1 << (uint(fileFd) % 64)
-				tv := syscall.NsecToTimeval(int64(5 * time.Millisecond))
-				ready, serr := syscall.Select(fileFd+1, &rfds, nil, nil, &tv)
+				ready, serr := unix.Poll([]unix.PollFd{{Fd: int32(fileFd), Events: unix.POLLIN}}, 5)
 				if serr != nil {
 					if errors.Is(serr, syscall.EINTR) {
 						continue

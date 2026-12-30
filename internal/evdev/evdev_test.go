@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"io"
+	"os"
 	"strings"
 	"sync"
 	"syscall"
@@ -408,4 +409,45 @@ func TestManagerConcurrentOps(t *testing.T) {
 		}()
 	}
 	wg.Wait()
+}
+
+func TestReadHighNumberedFD(t *testing.T) {
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = w.Close() }()
+	// move the read end past select()'s FD_SETSIZE ceiling (1024): the old
+	// select-based reader panicked indexing its FdSet here, poll(2) does not care
+	if err := syscall.Dup3(int(r.Fd()), 2000, 0); err != nil {
+		t.Skipf("dup3 to fd 2000 unavailable: %v", err)
+	}
+	hiFile := os.NewFile(uintptr(2000), "pipe-hi")
+	_ = r.Close()
+	defer func() { _ = hiFile.Close() }()
+
+	ch := make(chan time.Time, 2)
+	errs := make(chan error, 2)
+	done := make(chan struct{})
+	returned := make(chan struct{})
+	go func() {
+		Read("hi", hiFile, ch, done, errs)
+		close(returned)
+	}()
+
+	if _, err := w.Write(makeEvent(1, 30, 1)); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-ch:
+	case <-time.After(2 * time.Second):
+		t.Fatal("no hit delivered on high-numbered fd")
+	}
+
+	close(done)
+	select {
+	case <-returned:
+	case <-time.After(2 * time.Second):
+		t.Fatal("reader on high-numbered fd did not shut down")
+	}
 }
